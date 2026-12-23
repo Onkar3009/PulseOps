@@ -1,0 +1,10 @@
+out/
+data/
+.env
+*.log
+*.zip
+*.class
+*.jar
+.browser/
+target/
+node_modules/
