@@ -1,0 +1,67 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: pulseops
+      POSTGRES_USER: pulseops
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "pulseops"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server","--maxmemory","48mb","--maxmemory-policy","allkeys-lru"]
+  kafka:
+    image: apache/kafka:3.9.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_HEAP_OPTS: -Xms128m -Xmx384m
+      KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
+    volumes:
+      - broker:/tmp/kraft-combined-logs
+  server:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+      redis:
+        condition: service_started
+    ports: ["127.0.0.1:8091:8091"]
+    volumes:
+      - state:/app/data
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/pulseops
+      SPRING_DATASOURCE_USERNAME: pulseops
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_TIMEOUT: 500ms
+      SPRING_DATA_REDIS_CONNECTTIMEOUT: 500ms
+      SPRING_KAFKA_BOOTSTRAPSERVERS: kafka:9092
+      PULSE_KEY: ${PULSE_KEY:?Set PULSE_KEY}
+      PULSE_RESPONDER: ${PULSE_RESPONDER:-}
+      PULSE_VIEWER: ${PULSE_VIEWER:-}
+      DEMO: ${DEMO:-false}
+      SECURE_COOKIE: ${SECURE_COOKIE:-false}
+      MINIVEC_URL: ${MINIVEC_URL:-}
+      WEBHOOK_URL: ${WEBHOOK_URL:-}
+volumes:
+  state:
+  db:
+  broker:

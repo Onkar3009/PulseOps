@@ -1,0 +1,19 @@
+services:
+  pulseops:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8091:8091"
+    environment:
+      PULSE_KEY: ${PULSE_KEY:?Provide a random operator key}
+      SECURE_COOKIE: ${SECURE_COOKIE:-false}
+      PULSE_VIEWER: ${PULSE_VIEWER:-}
+      PULSE_RESPONDER: ${PULSE_RESPONDER:-}
+      WEBHOOK_URL: ${WEBHOOK_URL:-}
+      MINIVEC_URL: ${MINIVEC_URL:-}
+      ESCALATE_SECONDS: ${ESCALATE_SECONDS:-300}
+      DEMO: ${DEMO:-false}
+    volumes:
+      - state:/app/data
+volumes:
+  state:

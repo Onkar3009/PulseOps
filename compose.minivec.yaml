@@ -1,0 +1,23 @@
+services:
+  minivec:
+    build:
+      context: ${MINIVEC_SOURCE:?Set MINIVEC_SOURCE to your MiniVec checkout}
+    environment:
+      PYTHONPATH: /src/build:/src/python
+      MINIVEC_DATA: /var/lib/minivec
+    command: ["python3","-m","uvicorn","server.app:create_app","--factory","--host","0.0.0.0","--port","8000"]
+    volumes:
+      - vectors:/var/lib/minivec
+    healthcheck:
+      test: ["CMD","python3","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/collections', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+  server:
+    environment:
+      MINIVEC_URL: http://minivec:8000
+    depends_on:
+      minivec:
+        condition: service_healthy
+volumes:
+  vectors:
