@@ -26,14 +26,27 @@ jobs:
           export PULSE_KEY=$(openssl rand -hex 24)
           java -cp out Pulse &
           trap 'kill $!' EXIT
-          curl --retry 8 --retry-connrefused http://127.0.0.1:8091/health
+          curl --retry 8 --retry-all-errors http://127.0.0.1:8091/health
           python3 tests/browser.py
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PulseOps-Java21
+          path: |
+            PulseOps.jar
+            Start-PulseOps.cmd
+            README.md
   server:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Onkar3009/MiniVec
+          ref: b8a6e2456f3134b886dbef2c35476652310c5d97
+          path: out/minivec
+          persist-credentials: false
       - run: |
           set -eu
           python3 -m pip install playwright
@@ -41,10 +54,11 @@ jobs:
           export PULSE_KEY=$(openssl rand -hex 24)
           export DB_PASSWORD=$(openssl rand -hex 24)
           export DEMO=true EXPECT_REACT=1
-          stack() { docker compose -f compose.server.yaml "$@"; }
-          trap 'stack down -v' EXIT
+          export MINIVEC_SOURCE="$PWD/out/minivec"
+          stack() { docker compose -f compose.server.yaml -f compose.minivec.yaml "$@"; }
+          trap 'stack logs --tail 40 server minivec; stack down -v' EXIT
           stack up -d --build
-          curl --fail --retry 25 --retry-delay 3 --retry-connrefused http://127.0.0.1:8091/health
+          curl --fail --retry 25 --retry-delay 3 --retry-all-errors http://127.0.0.1:8091/health
           python3 tests/browser.py
           stack exec -T postgres psql -U pulseops -Atc "SELECT count(*) FROM pulse_state" | grep -x 1
           curl -fsS http://127.0.0.1:8091/public >/dev/null
@@ -52,3 +66,4 @@ jobs:
           stack exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server kafka:9092 --topic pulseops.incidents --from-beginning --timeout-ms 30000 --max-messages 2 | grep resolved
           stack restart server
           curl --fail --retry 25 --retry-delay 3 --retry-all-errors http://127.0.0.1:8091/public | grep 'Checkout API'
+          python3 tests/live.py
