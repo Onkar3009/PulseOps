@@ -49,7 +49,7 @@ jobs:
           export DB_PASSWORD=$(openssl rand -hex 24)
           export DEMO=true EXPECT_REACT=1
           stack() { docker compose -f compose.server.yaml "$@"; }
-          trap 'stack logs --tail 40 server; stack down -v' EXIT
+          trap 'stack logs --tail 80 kafka server; stack down -v' EXIT
           stack up -d --build
           curl --fail --retry 25 --retry-delay 3 --retry-all-errors http://127.0.0.1:8091/health
           python3 tests/browser.py

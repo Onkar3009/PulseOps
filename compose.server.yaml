@@ -16,7 +16,14 @@ services:
     image: redis:7-alpine
     command: ["redis-server","--maxmemory","48mb","--maxmemory-policy","allkeys-lru"]
   kafka:
-    image: apache/kafka:3.9.1
+    build:
+      context: .
+      dockerfile: Dockerfile.kafka
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "localhost:9092", "--list"]
+      interval: 5s
+      timeout: 10s
+      retries: 18
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
@@ -29,9 +36,9 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_HEAP_OPTS: -Xms128m -Xmx384m
-      KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
+      KAFKA_LOG_DIRS: /var/lib/pulse-broker
     volumes:
-      - broker:/tmp/kraft-combined-logs
+      - broker:/var/lib/pulse-broker
   server:
     build:
       context: .
@@ -40,7 +47,7 @@ services:
       postgres:
         condition: service_healthy
       kafka:
-        condition: service_started
+        condition: service_healthy
       redis:
         condition: service_started
     ports: ["127.0.0.1:8091:8091"]
