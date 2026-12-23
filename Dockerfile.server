@@ -10,7 +10,8 @@ WORKDIR /build
 COPY pom.xml .
 COPY src ./src
 COPY --from=frontend /build/web ./web
-RUN mvn -B package
+# Retry via the Google-hosted Maven Central mirror when a shared runner is rate limited.
+RUN mvn -B -ntp package || (echo '<settings><mirrors><mirror><id>central-google</id><mirrorOf>central</mirrorOf><url>https://maven-central.storage-download.googleapis.com/maven2/</url></mirror></mirrors></settings>' > /tmp/mirror.xml && mvn -B -ntp -U -s /tmp/mirror.xml package)
 
 FROM eclipse-temurin:21-jre
 WORKDIR /app

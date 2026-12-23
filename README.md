@@ -1,8 +1,12 @@
 # PulseOps
 
-**Start here.** The included PulseOps.jar and Start-PulseOps.cmd run the standalone edition. The server edition below is source for a separate build. Its external dependencies could not be built or exercised in the packaging environment.
+[![Verify PulseOps](https://github.com/Onkar3009/PulseOps/actions/workflows/verify.yml/badge.svg)](https://github.com/Onkar3009/PulseOps/actions/workflows/verify.yml)
 
-Multi-workspace Java 21 service monitor, with a responsive dashboard and a public status page. This edition runs without package downloads. It is a prototype for local use and staging.
+PulseOps checks HTTP services, flags latency shifts and follows incidents from the first failed check through recovery. Run the Java 21 application locally, or use the Docker Compose server build with PostgreSQL, Kafka, Redis and a React overview.
+
+**Try the Windows demo.** Download the PulseOps-Java21 artifact from a successful [Actions run](https://github.com/Onkar3009/PulseOps/actions/workflows/verify.yml), extract it and open Start-PulseOps.cmd. A GitHub login is required to download Actions artifacts. Source checkouts can also use the launcher with JDK 21 installed.
+
+The portable edition uses local files. The container edition uses a single application replica. Both are intended for demonstrations and staging.
 
 ## Start on Windows
 
@@ -91,9 +95,9 @@ python tests/smoke.py
 python tests/operations.py
 ```
 
-The Windows Edge journey uses python tests/edge.py and a disposable extracted copy of the JAR. It checks sign-in, the live health monitor, simulated HTTP 503, incident acknowledgement, recovery and public status. The separate Playwright test is in tests/browser.py. Live external integrations, Docker execution and load capacity remain unverified.
+The Windows Edge journey uses python tests/edge.py and a disposable extracted copy of the JAR. It checks sign-in, the live health monitor, simulated HTTP 503, incident acknowledgement, recovery and public status. The separate Playwright test is in tests/browser.py. GitHub Actions runs Chromium against both the standalone and Docker server editions. The MiniVec contract fixture runs separately from the optional native test. Load capacity has not been established.
 
-## Server edition (unverified build)
+## Server edition
 
 Dockerfile.server compiles the React service overview and combines it with the existing JavaScript detail, incident, activity, publication and operations views. Spring Boot starts the same JDK HTTP handler and monitor scheduler. PostgreSQL stores one serialized snapshot per workspace and an incident outbox. The relay publishes incident transitions to pulseops.incidents with at-least-once delivery. Redis caches public summaries for two seconds. Only one server replica is supported. Kafka is a single local broker without replication or TLS. These services should stay on an isolated network.
 
@@ -120,4 +124,4 @@ python tests/live.py
 docker compose -f compose.server.yaml -f compose.minivec.yaml down
 ```
 
-The CI server job builds the containers, runs the browser journey, checks the PostgreSQL row, Redis key and Kafka messages, and restarts the server. This workflow has not run on GitHub yet. A successful Compose configuration check alone does not establish runtime compatibility.
+The CI server job builds the containers, runs the browser journey, checks the PostgreSQL row, Redis key and Kafka messages, and restarts the server. Inspect the latest run for results. The native MiniVec overlay requires a trusted local checkout and is intentionally excluded from public CI.
