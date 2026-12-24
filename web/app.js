@@ -75,14 +75,19 @@ function render(){
  const nav=['Overview','Monitors','Incidents','Activity','Publishing','Operations']
  const content=selected?detail(selected):page==='Overview'?(typeof mountOverview==='function'?'<div id="overview"></div>':overview):page==='Monitors'?table():page==='Incidents'?incidents():page==='Operations'?operations():page==='Activity'?'<section class="card"><h2>Workspace activity</h2>'+logs('events')+'</section>':'<section class="card"><h2>Public status page</h2><p>Service names, check history and your notice are visible to everyone.</p>'+notice+'<br>'+(edit()?btn('Edit notice','announce'):'')+'</section>'
  const scroll=document.querySelector('aside')?.scrollLeft||0,offset=document.querySelector('.table')?.scrollLeft||0
- root.innerHTML='<aside>'+logo+'<small>'+esc(s.workspace||'Main')+' · '+esc(s.role||'admin')+'</small>'+nav.map((n,i)=>btn('<i>'+['◫','⌁','△','≡','◎','⇄'][i]+'</i>'+n+(i===2&&active.length?' · '+active.length:''),'nav',n,page===n?'selected':'')).join('')+'<a target="_blank" rel="noopener" href="status">Public status ↗</a>'+btn('Sign out','logout')+'</aside><main><header><div><small>Operations / '+(selected?'Monitors':page)+'</small><h1>'+(selected?esc(s[selected])+sim(selected):page==='Overview'?'Service overview':page)+'</h1></div><div class="actions">'+live+(selected?btn('All monitors','nav','Monitors'):!admin()?'':btn('+ Add monitor','add','','primary'))+'</div></header>'+content+'</main>'
+ root.innerHTML='<aside>'+logo+'<small>'+esc(s.workspace||'Main')+' · '+esc(s.role||'admin')+'</small>'+nav.map((n,i)=>btn('<i>'+['◫','⌁','△','≡','◎','⇄'][i]+'</i>'+n+(i===2&&active.length?' · '+active.length:''),'nav',n,page===n?'selected':'')).join('')+'<a target="_blank" rel="noopener" href="status">Public status ↗</a>'+(s.managed==='true'&&admin()?'<a href="/account?action=invite&amp;workspace='+esc(s.workspace.slice(4))+'">Invite teammate</a>':'')+btn('Sign out','logout')+'</aside><main><header><div><small>Operations / '+(selected?'Monitors':page)+'</small><h1>'+(selected?esc(s[selected])+sim(selected):page==='Overview'?'Service overview':page)+'</h1></div><div class="actions">'+live+(selected?btn('All monitors','nav','Monitors'):!admin()?'':btn('+ Add monitor','add','','primary'))+'</div></header>'+content+'</main>'
  if(typeof mountOverview==='function'&&!selected&&page==='Overview')mountOverview(s,ids,stats)
  document.querySelector('aside').scrollLeft=scroll
  if(document.querySelector('.table'))document.querySelector('.table').scrollLeft=offset
 }
 function login(){
  if(root.querySelector('form'))return
- root.innerHTML='<section class="login card">'+logo+'<h1>Operator sign in</h1><p>Use the key configured on your server.</p><form data-action="login"><label>Operator key<input required name="value" type="password" autocomplete="current-password"></label><div class="row"><a href="status">View public status ↗</a><button class="primary">Sign in</button></div></form></section>'
+ if(document.body?.dataset?.portal && location.pathname.startsWith('/w/org_')){
+  const slug=location.pathname.split('/')[2].slice(4)
+  root.innerHTML='<section class="login card">'+logo+'<h1>Team sign in</h1><a href="/account?action=login&amp;workspace='+encodeURIComponent(slug)+'">Sign in to '+esc(slug)+'</a></section>'
+  return
+ }
+ root.innerHTML='<section class="login card">'+logo+'<h1>Operator sign in</h1>'+(document.body?.dataset?.portal?'<p><a href="/account">Create workspace</a> · <a href="/account?action=login">Team sign in</a> · <a href="/account?action=join">Join team</a></p>':'')+' <p>Use the key configured on your server.</p><form data-action="login"><label>Operator key<input required name="value" type="password" autocomplete="current-password"></label><div class="row"><a href="status">View public status ↗</a><button class="primary">Sign in</button></div></form></section>'
 }
 async function refresh(){
  const seq=++revision
@@ -106,7 +111,7 @@ async function refresh(){
 async function post(data){
  try{
   const r=await fetch('api',{method:'POST',headers:{'X-Pulse':'1'},body:new URLSearchParams(data)})
-  if(!r.ok){message(r.status===401?'Invalid key or expired session':r.status===429?'Wait two seconds before retrying':'Check inputs, active incidents and dependencies.');return}
+  if(!r.ok){message(r.status===401?'Invalid key or expired session':r.status===429?'Wait two seconds before retrying':data.action==='add'&&s.managed==='true'?'Check your HTTPS URL, DNS TXT record and interval (30–3600 seconds).':'Check inputs, active incidents and dependencies.');return}
   modal.close();await refresh()
  }catch{message('Request failed. Check your connection.')}
 }
@@ -133,9 +138,14 @@ document.addEventListener('click',e=>{
  if(a==='remove')fields='<p>This deletes the check history. Incident records remain.</p>'
  if(a==='add'){
   fields='<label>Service name<input required name="value" maxlength="48"></label><label>Approved endpoint<select name="target">'+list('targets').map(t=>'<option>'+esc(t)+'</option>').join('')+'</select></label><label>Check interval (seconds)<input name="interval" type="number" required min="10" max="3600" value="30"></label><label>Latency budget (ms)<input name="threshold" type="number" required min="50" max="6000" value="500"></label><label>Depends on<select name="parent"><option value="">None</option>'+ids.map(i=>'<option value="'+i+'">'+esc(s[i])+'</option>').join('')+'</select></label>'
-  if(!s.targets)fields='<p>No approved endpoints yet. Add a service to data/targets.properties and restart PulseOps. Example</p><code>OpenLab=http://127.0.0.1:8080/health</code>'
+  if(s.managed==='true'){
+    fields=fields.replace(/<label>Approved endpoint.*?<[/]label>/,
+      '<label>HTTPS health endpoint<input required name="target" type="url" placeholder="https://api.example.com/health"></label>'+
+      '<p>Keep a DNS TXT record at _pulseops.&lt;endpoint hostname&gt; with the value below. Use a public IPv4 host and a simple path without a query string. Names and results are public.</p><code>'+esc(s.proof)+'</code>')
+      .replace('min="10"','min="30"')
+  }else if(!s.targets)fields='<p>No approved endpoints yet. Add a service to data/targets.properties and restart PulseOps. Example</p><code>OpenLab=http://127.0.0.1:8080/health</code>'
  }
- modal.innerHTML='<div class="row"><h2>'+title+'</h2>'+btn('Close','close')+'</div><form data-action="'+a+'" data-id="'+id+'">'+fields+((a==='add'&&!s.targets)?'':'<button class="primary">'+(a==='remove'?'Remove':'Save')+'</button>')+'</form>'
+ modal.innerHTML='<div class="row"><h2>'+title+'</h2>'+btn('Close','close')+'</div><form data-action="'+a+'" data-id="'+id+'">'+fields+((a==='add'&&!s.targets&&s.managed!=='true')?'':'<button class="primary">'+(a==='remove'?'Remove':'Save')+'</button>')+'</form>'
  modal.showModal()
 })
 refresh();setInterval(()=>{if(!stream||stream.readyState!==1)refresh()},2500);setInterval(()=>{if(stream?.readyState===1)refresh()},15000)
