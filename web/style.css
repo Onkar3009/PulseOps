@@ -17,3 +17,11 @@ input,select{background:#11131c;border:1px solid #393c4e;padding:11px;border-rad
 .nodes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:16px;margin-top:20px}
 .node{border:1px solid var(--line);border-radius:12px;background:#13151e;padding:18px}
 .node h2{margin:8px 0}.Maintenance{color:#a9a0f7}aside{overflow:auto}aside small{overflow-wrap:anywhere}
+
+dialog{max-height:90dvh;overflow-y:auto;box-sizing:border-box}
+dialog code,.login [role=status]{overflow-wrap:anywhere}
+.login{margin:5vh auto}
+.login .providers{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+.login button{white-space:normal}
+.login [hidden]{display:none}
+@media(max-height:850px){dialog{padding:16px}dialog form,dialog p{margin:8px 0}dialog input,dialog select{margin:3px 0 8px;padding:7px}}
