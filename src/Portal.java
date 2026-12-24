@@ -35,7 +35,8 @@ public class Portal extends Pulse {
 
     void install(HttpServer server,Path root)throws Exception{
         this.server=server;
-        if(Files.exists(registry)){
+        if(PortalStore.enabled())PortalStore.read("accounts",accounts);
+        else if(Files.exists(registry)){
             try(var input=Files.newInputStream(registry)){accounts.load(input);}
         }
         for(String key:accounts.stringPropertyNames()){
@@ -55,15 +56,30 @@ public class Portal extends Pulse {
         }
         return tenants.get(slug);
     }
+    boolean restore()throws IOException{
+        return managed()&&PortalStore.enabled()?PortalStore.read(workspace,db):super.restore();
+    }
+    void save(){
+        if(!managed()||!PortalStore.enabled()){super.save();return;}
+        try{
+            PortalStore.write(workspace,db);
+            revision++;
+        }catch(IOException e){throw new UncheckedIOException(e);}
+    }
     void persist(Properties next)throws IOException{
+        if(PortalStore.enabled()){
+            PortalStore.write("accounts",next);
+        }else saveRegistry(next);
+        accounts.clear();
+        accounts.putAll(next);
+    }
+    void saveRegistry(Properties next)throws IOException{
         Path tmp=registry.resolveSibling("accounts.tmp");
         try(var out=new FileOutputStream(tmp.toFile())){
             next.store(out,null);
             out.getFD().sync();
         }
         Files.move(tmp,registry,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
-        accounts.clear();
-        accounts.putAll(next);
     }
     static String hash(String password,String salt)throws Exception{
         var spec=new PBEKeySpec(password.toCharArray(),salt.getBytes(UTF_8),600000,256);
@@ -81,7 +97,11 @@ public class Portal extends Pulse {
             if(x.getRequestMethod().equals("GET")&&Set.of("/account","/account.js").contains(path)){
                 boolean js=path.endsWith(".js");
                 headers.set("Content-Type",js?"text/javascript; charset=utf-8":"text/html; charset=utf-8");
-                send(x,200,Files.readString(Path.of("web",js?"account.js":"account.html")));
+                String page=Files.readString(Path.of("web",js?"account.js":"account.html"));
+                if(!js&&System.getenv("RENDER")!=null&&!PortalStore.enabled()){
+                    page=page.replace("<form>","<p>Temporary demo. Accounts and history reset when the host sleeps or restarts. Use a test email and a unique demo password.</p><form>");
+                }
+                send(x,200,page);
                 return;
             }
             if(!path.equals("/account")||!"POST".equals(x.getRequestMethod())||
@@ -114,7 +134,7 @@ public class Portal extends Pulse {
         cooldown.put(peer,now()+1500);
         String owner="owner."+slug;
         Properties next=(Properties)accounts.clone();
-        if(action.equals("invite")){
+        if(action.equals("invite")||action.equals("revoke")){
             Portal tenant=tenants.get(slug);
             check(tenant!=null);
             String cookie=Objects.toString(x.getRequestHeaders().getFirst("Cookie"),"");
@@ -122,6 +142,15 @@ public class Portal extends Pulse {
                 .map(c->c.substring(c.indexOf('=')+1)).findFirst().orElse("");
             check(tenant.sessions.getOrDefault(token,0L)>now());
             check(accounts.getProperty(owner).equals(tenant.users.get(token)));
+            if(action.equals("revoke")){
+                String member=form.getOrDefault("email","").strip().toLowerCase(Locale.ROOT);
+                check(!member.equals(accounts.getProperty(owner)));
+                check(next.remove("member."+slug+"."+member)!=null);
+                persist(next);
+                tenant.invalidate(member);
+                cooldown.remove(peer);
+                return "Member access revoked.";
+            }
             String role=form.getOrDefault("role","");
             check(Set.of("admin","responder","viewer").contains(role));
             next.stringPropertyNames().stream().filter(k->k.startsWith("invite.")&&
@@ -176,6 +205,15 @@ public class Portal extends Pulse {
         cooldown.remove(peer);
         return tenant.prefix+"/";
     }
+    void invalidate(String member){
+        users.forEach((token,email)->{
+            if(email.equals(member)){
+                sessions.remove(token);
+                roles.remove(token);
+                users.remove(token);
+            }
+        });
+    }
     void audit(String token,String action){
         if(managed()){
             log(users.get(token)+" performed "+action);
@@ -202,6 +240,7 @@ public class Portal extends Pulse {
             throw new IllegalArgumentException();
         return uri;
     }
+    static final String EXAMPLE="https://github.com/Onkar3009/PulseOps";
     boolean verified(String host)throws Exception{
         var env=new Hashtable<String,String>();
         env.put("java.naming.factory.initial","com.sun.jndi.dns.DnsContextFactory");
@@ -221,6 +260,10 @@ public class Portal extends Pulse {
         String url=fields.getOrDefault("target","");
         URI uri=endpoint(url);
         check(Integer.parseInt(fields.get("interval"))>=30);
+        if(url.equals(EXAMPLE)){
+            check(Integer.parseInt(fields.get("interval"))>=300);
+            return;
+        }
         check(checks.tryAcquire());
         try{check(verified(uri.getHost()));}
         catch(Exception e){throw new IllegalArgumentException();}
@@ -229,6 +272,7 @@ public class Portal extends Pulse {
     void act(Map<String,String> p){
         if(!managed()||!"add".equals(p.get("action"))){super.act(p);return;}
         String target=p.get("target");
+        check(!list("ids").stream().anyMatch(id->target.equals(get(id+"target"))));
         targets.put(target,target);
         try{super.act(p);}
         finally{targets.keySet().removeIf(url->list("ids").stream().noneMatch(id->url.equals(get(id+"target"))));}
@@ -247,7 +291,7 @@ public class Portal extends Pulse {
         if(!managed())return super.probe(url);
         URI uri=endpoint(url);
         String host=uri.getHost();
-        if(!verified(host))return 0;
+        if(!url.equals(EXAMPLE)&&!verified(host))return 0;
         var address=Arrays.stream(InetAddress.getAllByName(host)).filter(Portal::publicAddress).findFirst().orElseThrow();
         try(Socket socket=new Socket()){
             socket.connect(new InetSocketAddress(address,443),3000);
