@@ -1,6 +1,6 @@
 import { createAuthClient } from '@neon/neon-js/auth'
 
-const client = createAuthClient('https://ep-small-bonus-bi58nezd.neonauth.c-5.ap-southeast-1.aws.neon.tech/neondb/auth')
+const client = createAuthClient(location.origin+'/identity')
 const form = document.querySelector('form')
 const fields = form.elements
 const output = document.querySelector('[role=status]')
@@ -37,8 +37,11 @@ async function run(task) {
   finally { buttons.forEach(b => b.disabled = false) }
 }
 async function finish(data) {
-  const result = await client.getSession()
-  const identity = result.data?.session?.token
+  let jwt
+  const result = await client.getSession({fetchOptions:{onSuccess:ctx=>{
+    jwt = ctx.response.headers.get('set-auth-jwt')
+  }}})
+  const identity = jwt || result.data?.session?.token
   if (!identity || !result.data.user?.emailVerified) throw new Error('A verified identity is required. Check browser cookie permissions and try again.')
   data.set('identity',identity)
   await client.signOut()
