@@ -1,6 +1,7 @@
 const form = document.querySelector('form')
 const fields = form.elements
 const statusLine = document.querySelector('[role=status]')
+window.submitWorkspace = submitAccount
 const params = new URLSearchParams(location.search)
 fields.workspace.value = params.get('workspace') || ''
 fields.action.value = params.get('action') || 'create'
@@ -20,7 +21,10 @@ updateFields()
 form.onsubmit = async event => {
   event.preventDefault()
   const data = new URLSearchParams(new FormData(form))
-  const button = form.querySelector('button')
+  await submitAccount(data)
+}
+async function submitAccount(data) {
+  const button = form.querySelector('button.primary')
   button.disabled = true
   try {
     const response = await fetch('/account', {method:'POST', headers:{'X-Pulse':'1'}, body:data})
