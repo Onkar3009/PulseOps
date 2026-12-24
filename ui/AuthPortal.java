@@ -1,4 +1,6 @@
 import com.google.gson.*;
+import com.sun.net.httpserver.*;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.*;
 import java.nio.file.Path;
@@ -20,6 +22,56 @@ public class AuthPortal extends Portal {
     }
     boolean hostedAuth(){return PortalStore.enabled()&&System.getenv("RENDER")!=null;}
     String authOrigin(){return ORIGIN;}
+    private static final String SITE="https://pulseops-gpxv.onrender.com";
+    private static final Set<String> ROUTES=Set.of("/get-session","/sign-in/social",
+        "/email-otp/send-verification-otp","/sign-in/email-otp","/sign-out","/token",
+        "/cross-domain/transfer","/cross-domain/verify","/one-time-token/verify");
+    void install(HttpServer server,Path root)throws Exception{
+        super.install(server,root);
+        if(hostedAuth())server.createContext("/identity/",this::forwardAuth);
+    }
+    private void forwardAuth(HttpExchange exchange)throws IOException{
+        try(exchange){
+            var headers=exchange.getResponseHeaders();
+            headers.set("Cache-Control","no-store");
+            headers.set("Content-Type","application/json");
+            headers.set("X-Content-Type-Options","nosniff");
+            String route=exchange.getRequestURI().getRawPath().substring("/identity".length());
+            var incoming=exchange.getRequestHeaders();
+            boolean post="POST".equals(exchange.getRequestMethod());
+            if(!ROUTES.contains(route)||(!post&&!"GET".equals(exchange.getRequestMethod()))||
+              (post&&!SITE.equals(incoming.getFirst("Origin")))){
+                send(exchange,403,"{\"message\":\"Unsupported sign-in operation\"}");
+                return;
+            }
+            byte[] body=exchange.getRequestBody().readNBytes(8193);
+            if(body.length>8192){send(exchange,413,"{}");return;}
+            String query=exchange.getRequestURI().getRawQuery();
+            var uri=URI.create(ORIGIN+"/neondb/auth"+route+(query==null?"":"?"+query));
+            var request=HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(15))
+                .header("Origin",SITE).header("Referer",SITE+"/account").header("Accept","application/json");
+            if(post)request.header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofByteArray(body));
+            String cookies=Arrays.stream(Objects.toString(incoming.getFirst("Cookie"),"").split("; *"))
+                .filter(c->c.matches("(?i)(?:__Secure-|__Host-)?(?:neon-auth|better-auth)[.\\w-]+=.*"))
+                .collect(java.util.stream.Collectors.joining("; "));
+            if(!cookies.isBlank())request.header("Cookie",cookies);
+            String verifier=incoming.getFirst("x-neon-auth-session-verifier");
+            if(verifier!=null)request.header("x-neon-auth-session-verifier",verifier);
+            HttpResponse<String> response;
+            try{
+                response=client.send(request.build(),HttpResponse.BodyHandlers.ofString());
+            }catch(InterruptedException|IOException e){
+                if(e instanceof InterruptedException)Thread.currentThread().interrupt();
+                send(exchange,502,"{\"message\":\"Identity service unavailable. Try again shortly.\"}");
+                return;
+            }
+            for(String cookie:response.headers().allValues("set-cookie")){
+                headers.add("Set-Cookie",cookie.replaceAll("(?i);\\s*Domain=[^;]*",""));
+            }
+            response.headers().firstValue("set-auth-jwt").ifPresent(jwt->headers.set("set-auth-jwt",jwt));
+            send(exchange,response.statusCode(),response.body());
+        }
+    }
     private PublicKey key(String kid)throws Exception{
         if(now()>=refreshAt){
             var request=HttpRequest.newBuilder(URI.create(KEYS)).timeout(Duration.ofSeconds(8)).GET().build();
