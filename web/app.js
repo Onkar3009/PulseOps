@@ -124,6 +124,14 @@ document.addEventListener('click',e=>{
  const b=e.target.closest('[data-do]');if(!b)return
  const {do:a,id}=b.dataset
  if(a==='nav'||a==='detail'){page=a==='nav'?id:'Monitors';selected=a==='detail'?id:'';render();scrollTo(0,0);return}
+ if(a==='example'){
+  const fields=b.form.elements
+  fields.target.value='https://github.com/Onkar3009/PulseOps'
+  fields.value.value='PulseOps repository'
+  fields.interval.value='300'
+  fields.threshold.value='3000'
+  return
+ }
  if(a==='close'){modal.close();return}
  if(a==='export'){
   const report=[s[id],s[id+'state'],date(s[id+'start']),s[id+'cause'],'Owner: '+(s[id+'owner']||'Unassigned'),s[id+'end']?'Recovered '+date(s[id+'end']):'Active',...list(id+'notes').reverse()].join('\n')
@@ -141,6 +149,7 @@ document.addEventListener('click',e=>{
   if(s.managed==='true'){
     fields=fields.replace(/<label>Approved endpoint.*?<[/]label>/,
       '<label>HTTPS health endpoint<input required name="target" type="url" placeholder="https://api.example.com/health"></label>'+
+      '<button type="button" data-do="example">Try PulseOps on GitHub</button><p>The example checks this project every five minutes. For your own service, use domain verification below.</p>'+
       '<p>Keep a DNS TXT record at _pulseops.&lt;endpoint hostname&gt; with the value below. Use a public IPv4 host and a simple path without a query string. Names and results are public.</p><code>'+esc(s.proof)+'</code>')
       .replace('min="10"','min="30"')
   }else if(!s.targets)fields='<p>No approved endpoints yet. Add a service to data/targets.properties and restart PulseOps. Example</p><code>OpenLab=http://127.0.0.1:8080/health</code>'
