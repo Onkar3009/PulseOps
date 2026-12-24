@@ -88,16 +88,22 @@ public class Portal extends Pulse {
             return Base64.getEncoder().encodeToString(result.getEncoded());
         }finally{spec.clearPassword();}
     }
+    boolean hostedAuth(){return false;}
+    String authOrigin(){return "";}
+    String[] identity(String token)throws Exception{throw new IllegalArgumentException();}
     void account(HttpExchange x)throws IOException{
         try(x){
             var headers=x.getResponseHeaders();
             headers.set("Cache-Control","no-store");
-            headers.set("Content-Security-Policy","default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+            headers.set("Content-Security-Policy","default-src 'self'; connect-src 'self' "+authOrigin()+"; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
             String path=x.getRequestURI().getPath();
-            if(x.getRequestMethod().equals("GET")&&Set.of("/account","/account.js").contains(path)){
+            if(x.getRequestMethod().equals("GET")&&Set.of("/account","/account.js","/account-auth.js").contains(path)){
                 boolean js=path.endsWith(".js");
                 headers.set("Content-Type",js?"text/javascript; charset=utf-8":"text/html; charset=utf-8");
-                String page=Files.readString(Path.of("web",js?"account.js":"account.html"));
+                String page=Files.readString(Path.of("web",js?path.substring(1):"account.html"));
+                if(!js&&hostedAuth()){
+                    page=page.replace("</head>","<script defer src='/account-auth.js'></script></head>");
+                }
                 if(!js&&System.getenv("RENDER")!=null&&!PortalStore.enabled()){
                     page=page.replace("<form>","<p>Temporary demo. Accounts and history reset when the host sleeps or restarts. Use a test email and a unique demo password.</p><form>");
                 }
@@ -146,6 +152,7 @@ public class Portal extends Pulse {
                 String member=form.getOrDefault("email","").strip().toLowerCase(Locale.ROOT);
                 check(!member.equals(accounts.getProperty(owner)));
                 check(next.remove("member."+slug+"."+member)!=null);
+                next.remove("identity."+slug+"."+member);
                 persist(next);
                 tenant.invalidate(member);
                 cooldown.remove(peer);
@@ -164,14 +171,31 @@ public class Portal extends Pulse {
         }
         String email=form.getOrDefault("email","").strip().toLowerCase(Locale.ROOT);
         String password=form.getOrDefault("password","");
+        String subject=null;
+        if(form.containsKey("identity")){
+            String[] verified=identity(form.get("identity"));
+            email=verified[0];
+            subject=verified[1];
+        }
         check(email.matches("[a-z0-9._+-]{1,64}@[a-z0-9.-]{1,120}[.][a-z]{2,24}"));
-        check(password.length()>=12&&password.length()<=128);
+        if(hostedAuth()&&!action.equals("login"))check(subject!=null);
+        if(subject==null||!password.isEmpty())check(password.length()>=12&&password.length()<=128);
+        if(subject!=null&&!password.isEmpty())check(email.equalsIgnoreCase(form.getOrDefault("email","").strip()));
         String id="member."+slug+"."+email;
         String record=accounts.getProperty(id);
         String role;
-        if(action.equals("login")){
+        String binding="identity."+slug+"."+email;
+        if(action.equals("recover")){
+            check(subject!=null&&subject.equals(accounts.getProperty(binding))&&record!=null&&!password.isEmpty());
+            role=record.split(":")[0];
+            String salt=UUID.randomUUID().toString();
+            next.setProperty(id,role+":"+salt+":"+hash(password,salt));
+            persist(next);
+            open(slug).invalidate(email);
+        }else if(action.equals("login")){
             String[] parts=(record==null?"viewer:missing:missing":record).split(":");
-            check(MessageDigest.isEqual(hash(password,parts[1]).getBytes(UTF_8),parts[2].getBytes(UTF_8)));
+            if(subject!=null)check(record!=null&&subject.equals(accounts.getProperty(binding)));
+            else check(!parts[1].equals("external")&&MessageDigest.isEqual(hash(password,parts[1]).getBytes(UTF_8),parts[2].getBytes(UTF_8)));
             role=parts[0];
         }else{
             check(record==null);
@@ -188,7 +212,9 @@ public class Portal extends Pulse {
                 next.remove(invite);
             }
             String salt=UUID.randomUUID().toString();
-            next.setProperty(id,role+":"+salt+":"+hash(password,salt));
+            if(subject!=null)next.setProperty(binding,subject);
+            String credential=!password.isEmpty()?salt+":"+hash(password,salt):"external:"+subject;
+            next.setProperty(id,role+":"+credential);
             open(slug);
             persist(next);
         }
