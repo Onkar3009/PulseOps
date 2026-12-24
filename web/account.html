@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PulseOps | Workspaces</title><link rel="stylesheet" href="/style.css"><script defer src="/account.js"></script></head>
+<body><section class="login card">
+<a href="/">PulseOps</a>
+<h1>Team workspaces</h1>
+<p>Each workspace has its own login. Keep your workspace address for your next visit.</p><form>
+<label>Choose an action<select name="action">
+<option value="create">Create a workspace</option>
+<option value="login">Sign in</option>
+<option value="join">Join with an invitation</option>
+<option value="revoke">Revoke team access as owner</option>
+<option value="invite">Invite a teammate as owner</option>
+</select></label>
+<label>Workspace address<input name="workspace" required pattern="[a-z][a-z0-9_]{1,25}" placeholder="foodrush" title="2–26 lowercase letters, digits or underscores, beginning with a letter"></label>
+<label>Email<input required type="email" name="email" autocomplete="username"></label>
+<label>Password<input required type="password" name="password" minlength="12" maxlength="128" placeholder="At least 12 characters"></label>
+<label>Invitation code<input name="code" required></label>
+<label>Team role<select name="role"><option value="viewer">Viewer</option><option value="responder">Responder</option><option value="admin">Admin</option></select></label>
+<button class="primary">Continue</button>
+</form>
+<p role="status" aria-live="polite"></p>
+<a href="/">Operator key sign in</a>
+</section></body></html>

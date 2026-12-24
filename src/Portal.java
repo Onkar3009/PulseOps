@@ -1,0 +1,312 @@
+import com.sun.net.httpserver.*;
+import java.io.*;
+import java.net.*;
+import java.nio.file.*;
+import java.security.*;
+import java.util.*;
+import java.util.concurrent.*;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
+import javax.net.ssl.*;
+import javax.naming.directory.InitialDirContext;
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+/** Optional Java 21 entry point for self-service workspaces. */
+public class Portal extends Pulse {
+    private final Properties accounts=new Properties();
+    private final Map<String,String> users=new ConcurrentHashMap<>();
+    private final Map<String,Portal> tenants=new HashMap<>();
+    private final Semaphore checks=new Semaphore(4);
+    private final Path registry;
+    private HttpServer server;
+    private final Semaphore accountSlots=new Semaphore(3);
+    private final Map<String,Long> cooldown=new HashMap<>();
+
+    Portal(Path root,String name){
+        super(root,name);
+        registry=root.resolve("accounts.properties");
+    }
+    public static void main(String[] args)throws Exception{
+        start(args,Portal::new);
+    }
+    boolean portalEnabled(){return true;}
+    private boolean tenantAccount;
+    boolean managed(){return tenantAccount;}
+
+    void install(HttpServer server,Path root)throws Exception{
+        this.server=server;
+        if(PortalStore.enabled())PortalStore.read("accounts",accounts);
+        else if(Files.exists(registry)){
+            try(var input=Files.newInputStream(registry)){accounts.load(input);}
+        }
+        for(String key:accounts.stringPropertyNames()){
+            if(key.startsWith("owner."))open(key.substring(6));
+        }
+        server.createContext("/account",this::account);
+    }
+    Portal newTenant(String name){return new Portal(dir,name);}
+    Portal open(String slug)throws Exception{
+        if(!tenants.containsKey(slug)){
+            String name="org_"+slug;
+            check(!Arrays.asList(System.getenv().getOrDefault("WORKSPACES","").split(",")).contains(name));
+            Portal tenant=newTenant(name);
+            tenant.tenantAccount=true;
+            tenant.mount(server);
+            tenants.put(slug,tenant);
+        }
+        return tenants.get(slug);
+    }
+    boolean restore()throws IOException{
+        return managed()&&PortalStore.enabled()?PortalStore.read(workspace,db):super.restore();
+    }
+    void save(){
+        if(!managed()||!PortalStore.enabled()){super.save();return;}
+        try{
+            PortalStore.write(workspace,db);
+            revision++;
+        }catch(IOException e){throw new UncheckedIOException(e);}
+    }
+    void persist(Properties next)throws IOException{
+        if(PortalStore.enabled()){
+            PortalStore.write("accounts",next);
+        }else saveRegistry(next);
+        accounts.clear();
+        accounts.putAll(next);
+    }
+    void saveRegistry(Properties next)throws IOException{
+        Path tmp=registry.resolveSibling("accounts.tmp");
+        try(var out=new FileOutputStream(tmp.toFile())){
+            next.store(out,null);
+            out.getFD().sync();
+        }
+        Files.move(tmp,registry,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+    }
+    static String hash(String password,String salt)throws Exception{
+        var spec=new PBEKeySpec(password.toCharArray(),salt.getBytes(UTF_8),600000,256);
+        try{
+            var result=SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec);
+            return Base64.getEncoder().encodeToString(result.getEncoded());
+        }finally{spec.clearPassword();}
+    }
+    void account(HttpExchange x)throws IOException{
+        try(x){
+            var headers=x.getResponseHeaders();
+            headers.set("Cache-Control","no-store");
+            headers.set("Content-Security-Policy","default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+            String path=x.getRequestURI().getPath();
+            if(x.getRequestMethod().equals("GET")&&Set.of("/account","/account.js").contains(path)){
+                boolean js=path.endsWith(".js");
+                headers.set("Content-Type",js?"text/javascript; charset=utf-8":"text/html; charset=utf-8");
+                String page=Files.readString(Path.of("web",js?"account.js":"account.html"));
+                if(!js&&System.getenv("RENDER")!=null&&!PortalStore.enabled()){
+                    page=page.replace("<form>","<p>Temporary demo. Accounts and history reset when the host sleeps or restarts. Use a test email and a unique demo password.</p><form>");
+                }
+                send(x,200,page);
+                return;
+            }
+            if(!path.equals("/account")||!"POST".equals(x.getRequestMethod())||
+                !"1".equals(x.getRequestHeaders().getFirst("X-Pulse"))){
+                send(x,403,"Forbidden");return;
+            }
+            try{
+                byte[] body=x.getRequestBody().readNBytes(4097);
+                check(body.length<=4096);
+                Map<String,String> form=new HashMap<>();
+                for(String field:new String(body,UTF_8).split("&")){
+                    String[] pair=field.split("=",2);
+                    check(pair.length==2);
+                    form.put(pair[0],URLDecoder.decode(pair[1],UTF_8));
+                }
+                if(!accountSlots.tryAcquire()){send(x,429,"Busy. Retry shortly.");return;}
+                try{send(x,200,access(x,form));}
+                finally{accountSlots.release();}
+            }catch(IllegalArgumentException e){send(x,400,"Check workspace, credentials and invitation.");}
+            catch(Exception e){send(x,503,"Workspace temporarily unavailable.");}
+        }
+    }
+    synchronized String access(HttpExchange x,Map<String,String> form)throws Exception{
+        String slug=form.getOrDefault("workspace","").toLowerCase(Locale.ROOT);
+        check(slug.matches("[a-z][a-z0-9_]{1,25}"));
+        String action=form.getOrDefault("action","");
+        String peer=x.getRemoteAddress().getAddress().getHostAddress();
+        cooldown.values().removeIf(expiry->expiry<now());
+        check(!cooldown.containsKey(peer));
+        cooldown.put(peer,now()+1500);
+        String owner="owner."+slug;
+        Properties next=(Properties)accounts.clone();
+        if(action.equals("invite")||action.equals("revoke")){
+            Portal tenant=tenants.get(slug);
+            check(tenant!=null);
+            String cookie=Objects.toString(x.getRequestHeaders().getFirst("Cookie"),"");
+            String token=Arrays.stream(cookie.split("; *")).filter(c->c.startsWith("pulse_"+tenant.workspace+"="))
+                .map(c->c.substring(c.indexOf('=')+1)).findFirst().orElse("");
+            check(tenant.sessions.getOrDefault(token,0L)>now());
+            check(accounts.getProperty(owner).equals(tenant.users.get(token)));
+            if(action.equals("revoke")){
+                String member=form.getOrDefault("email","").strip().toLowerCase(Locale.ROOT);
+                check(!member.equals(accounts.getProperty(owner)));
+                check(next.remove("member."+slug+"."+member)!=null);
+                persist(next);
+                tenant.invalidate(member);
+                cooldown.remove(peer);
+                return "Member access revoked.";
+            }
+            String role=form.getOrDefault("role","");
+            check(Set.of("admin","responder","viewer").contains(role));
+            next.stringPropertyNames().stream().filter(k->k.startsWith("invite.")&&
+                Long.parseLong(next.getProperty(k).split(":")[1])<now()).forEach(next::remove);
+            check(next.stringPropertyNames().stream().filter(k->k.startsWith("invite."+slug+".")).count()<25);
+            String code=UUID.randomUUID().toString();
+            next.setProperty("invite."+slug+"."+code,role+":"+(now()+86400000));
+            persist(next);
+            cooldown.remove(peer);
+            return code;
+        }
+        String email=form.getOrDefault("email","").strip().toLowerCase(Locale.ROOT);
+        String password=form.getOrDefault("password","");
+        check(email.matches("[a-z0-9._+-]{1,64}@[a-z0-9.-]{1,120}[.][a-z]{2,24}"));
+        check(password.length()>=12&&password.length()<=128);
+        String id="member."+slug+"."+email;
+        String record=accounts.getProperty(id);
+        String role;
+        if(action.equals("login")){
+            String[] parts=(record==null?"viewer:missing:missing":record).split(":");
+            check(MessageDigest.isEqual(hash(password,parts[1]).getBytes(UTF_8),parts[2].getBytes(UTF_8)));
+            role=parts[0];
+        }else{
+            check(record==null);
+            if(action.equals("create")){
+                check(!accounts.containsKey(owner)&&tenants.size()<20);
+                next.setProperty(owner,email);
+                role="admin";
+            }else{
+                check(action.equals("join"));
+                String invite="invite."+slug+"."+form.getOrDefault("code","");
+                String[] parts=next.getProperty(invite,"").split(":");
+                check(parts.length==2&&Long.parseLong(parts[1])>now());
+                role=parts[0];
+                next.remove(invite);
+            }
+            String salt=UUID.randomUUID().toString();
+            next.setProperty(id,role+":"+salt+":"+hash(password,salt));
+            open(slug);
+            persist(next);
+        }
+        Portal tenant=open(slug);
+        String token=UUID.randomUUID().toString();
+        tenant.sessions.values().removeIf(t->t<now());
+        tenant.roles.keySet().retainAll(tenant.sessions.keySet());
+        tenant.users.keySet().retainAll(tenant.sessions.keySet());
+        tenant.users.put(token,email);
+        tenant.roles.put(token,role);
+        tenant.sessions.put(token,now()+28800000);
+        x.getResponseHeaders().set("Set-Cookie","pulse_"+tenant.workspace+"="+token+
+            "; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800"+("true".equals(System.getenv("SECURE_COOKIE"))?"; Secure":""));
+        cooldown.remove(peer);
+        return tenant.prefix+"/";
+    }
+    void invalidate(String member){
+        users.forEach((token,email)->{
+            if(email.equals(member)){
+                sessions.remove(token);
+                roles.remove(token);
+                users.remove(token);
+            }
+        });
+    }
+    void audit(String token,String action){
+        if(managed()){
+            log(users.get(token)+" performed "+action);
+            save();
+        }
+    }
+    void beforeServing(){
+        if(!managed())return;
+        hook=null;
+        mini=null;
+        if(get("proof").isEmpty()){
+            set("proof","pulseops="+UUID.randomUUID());
+            save();
+        }
+        for(String id:list("ids")){
+            String target=get(id+"target");
+            targets.put(target,target);
+        }
+    }
+    static URI endpoint(String raw){
+        URI uri=URI.create(raw);
+        if(!raw.matches("https://[a-z0-9.-]+/[A-Za-z0-9._~/-]*")||raw.length()>256||
+           uri.getHost()==null||!uri.getHost().matches("[a-z0-9.-]+[.][a-z]{2,24}"))
+            throw new IllegalArgumentException();
+        return uri;
+    }
+    static final String EXAMPLE="https://github.com/Onkar3009/PulseOps";
+    boolean verified(String host)throws Exception{
+        var env=new Hashtable<String,String>();
+        env.put("java.naming.factory.initial","com.sun.jndi.dns.DnsContextFactory");
+        env.put("com.sun.jndi.dns.timeout.initial","1500");
+        env.put("com.sun.jndi.dns.timeout.retries","1");
+        var dns=new InitialDirContext(env);
+        try{
+            var records=dns.getAttributes("_pulseops."+host,new String[]{"TXT"}).get("TXT");
+            if(records!=null)for(int i=0;i<records.size();i++){
+                if(records.get(i).toString().replace("\"","").equals(get("proof")))return true;
+            }
+            return false;
+        }finally{dns.close();}
+    }
+    void authorizeMonitor(Map<String,String> fields){
+        if(!managed())return;
+        String url=fields.getOrDefault("target","");
+        URI uri=endpoint(url);
+        check(Integer.parseInt(fields.get("interval"))>=30);
+        if(url.equals(EXAMPLE)){
+            check(Integer.parseInt(fields.get("interval"))>=300);
+            return;
+        }
+        check(checks.tryAcquire());
+        try{check(verified(uri.getHost()));}
+        catch(Exception e){throw new IllegalArgumentException();}
+        finally{checks.release();}
+    }
+    void act(Map<String,String> p){
+        if(!managed()||!"add".equals(p.get("action"))){super.act(p);return;}
+        String target=p.get("target");
+        check(!list("ids").stream().anyMatch(id->target.equals(get(id+"target"))));
+        targets.put(target,target);
+        try{super.act(p);}
+        finally{targets.keySet().removeIf(url->list("ids").stream().noneMatch(id->url.equals(get(id+"target"))));}
+    }
+    // Connect to the checked address directly. TLS still validates the original host.
+    static boolean publicAddress(InetAddress address){
+        if(!(address instanceof Inet4Address)||address.isSiteLocalAddress()||address.isLoopbackAddress()
+            ||address.isLinkLocalAddress()||address.isAnyLocalAddress())return false;
+        byte[] bytes=address.getAddress();
+        int a=bytes[0]&255,b=bytes[1]&255,c=bytes[2]&255;
+        return a>0&&a<224&&!(a==100&&b>=64&&b<=127)
+            &&!(a==192&&(b==0||b==88&&c==99))&&!(a==198&&(b==18||b==19||b==51&&c==100))
+            &&!(a==203&&b==0&&c==113)&&!address.getHostAddress().equals("168.63.129.16");
+    }
+    int probe(String url)throws Exception{
+        if(!managed())return super.probe(url);
+        URI uri=endpoint(url);
+        String host=uri.getHost();
+        if(!url.equals(EXAMPLE)&&!verified(host))return 0;
+        var address=Arrays.stream(InetAddress.getAllByName(host)).filter(Portal::publicAddress).findFirst().orElseThrow();
+        try(Socket socket=new Socket()){
+            socket.connect(new InetSocketAddress(address,443),3000);
+            socket.setSoTimeout(4000);
+            var factory=(SSLSocketFactory)SSLSocketFactory.getDefault();
+            try(var tls=(SSLSocket)factory.createSocket(socket,host,443,true)){
+                var params=tls.getSSLParameters();
+                params.setEndpointIdentificationAlgorithm("HTTPS");
+                tls.setSSLParameters(params);
+                tls.startHandshake();
+                tls.getOutputStream().write(("GET "+uri.getRawPath()+" HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\n\r\n").getBytes(UTF_8));
+                String line=new String(tls.getInputStream().readNBytes(12),UTF_8);
+                if(!line.matches("HTTP/1[.][01] [1-5][0-9]{2}"))return 0;
+                return Integer.parseInt(line.substring(9));
+            }
+        }
+    }
+}
