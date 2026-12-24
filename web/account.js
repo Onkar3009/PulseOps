@@ -8,7 +8,7 @@ function updateFields() {
   const action = fields.action.value
   const inviting = action === 'invite'
   for (const field of [fields.email, fields.password, fields.code, fields.role]) {
-    field.disabled = field === fields.role ? !inviting : field === fields.code ? action !== 'join' : inviting
+    field.disabled = field === fields.role ? !inviting : field === fields.code ? action !== 'join' : inviting || (field === fields.password && action === 'revoke')
     field.parentElement.hidden = field.disabled
     field.parentElement.style.display = field.disabled ? 'none' : ''
   }
@@ -26,6 +26,7 @@ form.onsubmit = async event => {
     const response = await fetch('/account', {method:'POST', headers:{'X-Pulse':'1'}, body:data})
     const result = await response.text()
     if (!response.ok) statusLine.textContent = result
+    else if (data.get('action') === 'revoke') statusLine.textContent = result
     else if (data.get('action') === 'invite') statusLine.textContent = 'One-use invitation for ' + data.get('workspace') + ' (valid 24 hours) ' + result
     else if (/^\/w\/org_[a-z0-9_]+\/$/.test(result)) location.assign(result)
   } catch {
