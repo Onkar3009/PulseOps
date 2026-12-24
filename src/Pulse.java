@@ -32,7 +32,7 @@ public class Pulse {
         return value==null||value.isBlank()?null:value;
     }
     final Properties db=new Properties();
-    final Map<String,String> targets=new LinkedHashMap<>();
+    final Map<String,String> targets=new ConcurrentSkipListMap<>();
     final Set<String> busy=ConcurrentHashMap.newKeySet();
     final HttpClient client=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
     final ExecutorService pool=Executors.newVirtualThreadPerTaskExecutor();
@@ -238,9 +238,7 @@ public class Pulse {
             }else{
                 long start=System.nanoTime();
                 try{
-                    var req=HttpRequest.newBuilder(URI.create(targets.get(target))).timeout(Duration.ofSeconds(6)).GET().build();
-                    var res=client.send(req,HttpResponse.BodyHandlers.ofInputStream());
-                    res.body().close();code=res.statusCode();
+                    code=probe(targets.get(target));
                 }catch(Exception ignored){}
                 ms=(int)((System.nanoTime()-start)/1000000);
             }
@@ -272,7 +270,7 @@ public class Pulse {
         Map<String,String> out=new HashMap<>();
         if(!pub){
             db.forEach((k,v)->out.put(k.toString(),v.toString()));
-            out.put("role",role);out.put("workspace",workspace);
+            out.put("managed",String.valueOf(managed()));out.put("role",role);out.put("workspace",workspace);
             out.put("alerts",hook==null?"Not configured":"Enabled");
             out.put("vectors",mini==null?"Local similarity":"MiniVec configured");
             out.put("targets",String.join(",",targets.keySet()));
@@ -353,6 +351,17 @@ public class Pulse {
     void send(HttpExchange x,int code,String s)throws IOException{
         byte[] b=s.getBytes(UTF_8);x.sendResponseHeaders(code,b.length);x.getResponseBody().write(b);
     }
+    void audit(String token,String action){}
+    void beforeServing()throws IOException{}
+    boolean portalEnabled(){return false;}
+    boolean managed(){return false;}
+    void authorizeMonitor(Map<String,String> fields)throws IOException{}
+    int probe(String url)throws Exception{
+        var request=HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(6)).GET().build();
+        var response=client.send(request,HttpResponse.BodyHandlers.ofInputStream());
+        response.body().close();
+        return response.statusCode();
+    }
     void handle(HttpExchange x)throws IOException{
         try(x){
             var h=x.getResponseHeaders();
@@ -365,7 +374,9 @@ public class Pulse {
                 String f=path.contains(".")?path.substring(1):"index.html";
                 h.set("Content-Type",Map.of("html","text/html","js","text/javascript","css","text/css","svg","image/svg+xml","webmanifest","application/manifest+json").get(f.split("\\.")[1])+"; charset=utf-8");
                 try(var resource=Pulse.class.getResourceAsStream("/web/"+f)){
-                    send(x,200,resource==null?Files.readString(Path.of("web",f)):new String(resource.readAllBytes(),UTF_8));
+                    String content=resource==null?Files.readString(Path.of("web",f)):new String(resource.readAllBytes(),UTF_8);
+                    if(f.equals("index.html")&&portalEnabled())content=content.replace("<body>","<body data-portal='true'>");
+                    send(x,200,content);
                 }
                 return;
             }
@@ -418,7 +429,8 @@ public class Pulse {
                     if(!role.equals("admin")&&!(role.equals("responder")&&Set.of("ack","note","assign","announce").contains(p.get("action")))){
                         send(x,403,"{}");return;
                     }
-                    synchronized(db){act(p);}
+                    if("add".equals(p.get("action")))authorizeMonitor(p);
+                    synchronized(db){act(p);audit(token,p.get("action"));}
                 }
                 send(x,200,"{}");
             }catch(IllegalArgumentException|NullPointerException e){send(x,400,"{}");}
@@ -429,12 +441,14 @@ public class Pulse {
         var root=Path.of(System.getenv().getOrDefault("DATA","data"));
         String host=System.getenv().getOrDefault("BIND","127.0.0.1");
         var server=HttpServer.create(new InetSocketAddress(host,Integer.parseInt(System.getenv().getOrDefault("PORT","8091"))),64);
-        factory.apply(root,"").mount(server);
+        Pulse primary=factory.apply(root,"");
+        primary.mount(server);
         for(String name:System.getenv().getOrDefault("WORKSPACES","").split(",")){
             if(name.isEmpty())continue;
             if(!name.matches("[a-z][a-z0-9_]{0,30}")||name.equals("main"))throw new IllegalArgumentException("Invalid workspace");
             factory.apply(root,name).mount(server);
         }
+        primary.install(server,root);
         server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());server.start();
         String address="http://"+host+":"+server.getAddress().getPort()+"/";
         System.out.println("PulseOps listening at "+address);
@@ -443,14 +457,15 @@ public class Pulse {
             catch(Exception ex){System.out.println("Open the address above in a browser.");}
         }
     }
+    void install(HttpServer server,Path root)throws Exception{}
     void mount(HttpServer server)throws Exception{
         String host=System.getenv().getOrDefault("BIND","127.0.0.1");
-        secret=env("PULSE_KEY");
+        secret=managed()?UUID.randomUUID().toString():env("PULSE_KEY");
         hook=env("WEBHOOK_URL");mini=env("MINIVEC_URL");
         escalation=Integer.parseInt(Objects.requireNonNullElse(env("ESCALATE_SECONDS"),"300"));
         for(String role:List.of("viewer","responder")){
             String key=env("PULSE_"+role.toUpperCase(Locale.ROOT));
-            if(key!=null){check(key.length()>=16&&!members.containsKey(key));members.put(key,role);}
+            if(!managed()&&key!=null){check(key.length()>=16&&!members.containsKey(key));members.put(key,role);}
         }
         if(secret==null&&host.equals("127.0.0.1")&&prefix.isEmpty()){
             secret=UUID.randomUUID().toString();System.out.println(workspace+" local operator key: "+secret);
@@ -467,7 +482,7 @@ public class Pulse {
                 targets.put(name,uri.toString());
             }
         }
-        demo=Boolean.parseBoolean(System.getenv().getOrDefault("DEMO",String.valueOf(host.equals("127.0.0.1"))));
+        demo=!managed()&&Boolean.parseBoolean(System.getenv().getOrDefault("DEMO",String.valueOf(host.equals("127.0.0.1"))));
         if(demo)targets.put("PulseOps self","http://127.0.0.1:"+System.getenv().getOrDefault("PORT","8091")+"/health");
         if(!restore()){
             if(demo){
@@ -480,6 +495,7 @@ public class Pulse {
             }
             save();
         }
+        beforeServing();
         server.createContext(prefix+"/",this::handle);
         Executors.newSingleThreadScheduledExecutor().scheduleWithFixedDelay(()->{
             try{tick();dispatch();}catch(Exception ex){System.err.println("Scheduler: "+ex.getClass().getSimpleName());}
