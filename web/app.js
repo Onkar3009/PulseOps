@@ -31,10 +31,20 @@ function chart(group){
  }).join('')
  return '<section class="card"><div class="row"><h2>Response time</h2><p>Scale 0 – '+max+' ms</p></div><svg class="chart" viewBox="0 0 1000 180" preserveAspectRatio="none" aria-label="Recent response times">'+[11,52,94,135,176].map(y=>'<path stroke="#323441" stroke-dasharray="4 5" d="M0 '+y+'H1000"/>').join('')+lines+'</svg><div class="row"><div class="actions">'+group.map((id,i)=>'<span style="color:'+colors[i%6]+'">● '+esc(s[id])+'</span>').join('')+'</div><p>Last 60 checks per service</p></div></section>'
 }
+function discovery(id){
+ if(pub||!s.managed)return ''
+ const lines=[]
+ if(s[id+'source'])lines.push('Discovered on '+s[s[id+'source']])
+ if(s[id+'discovery'])lines.push(s[id+'discovery'])
+ if(s[id+'transport'])lines.push(s[id+'transport'])
+ const expiry=Number(s[id+'expires'])
+ if(expiry)lines.push('Certificate expires '+new Date(expiry).toLocaleDateString()+(expiry-Date.now()<14*86400000?' (renew soon)':''))
+ return lines.map(line=>'<div style="font-size:12px;opacity:.8;white-space:normal">'+esc(line)+'</div>').join('')
+}
 function table(){
  return '<section class="card"><div class="row"><h2>Service health</h2><p>Last 36 checks · newest on right</p></div><div class="table"><table><thead><tr><th>Service</th><th>Status</th><th>History</th><th>Last latency</th><th>Pass rate</th></tr></thead><tbody>'+ids.map(id=>{
   const rows=samples(id)
-  return '<tr><td>'+(pub?esc(s[id]):btn(esc(s[id]),'detail',id,'link'))+sim(id)+'</td><td>'+tag(s[id+'status'])+'</td><td>'+bars(id)+'</td><td>'+(rows.length?rows[0][1]+' ms':'—')+'</td><td>'+ratio(rows)+'</td></tr>'
+  return '<tr><td>'+(pub?esc(s[id]):btn(esc(s[id]),'detail',id,'link'))+sim(id)+discovery(id)+'</td><td>'+tag(s[id+'status'])+'</td><td>'+bars(id)+'</td><td>'+(rows.length?rows[0][1]+' ms':'—')+'</td><td>'+ratio(rows)+'</td></tr>'
  }).join('')+'</tbody></table></div>'+(!ids.length?'<p class="empty">No monitors configured.</p>':'')+'</section>'
 }
 const logs=k=>list(k).map(v=>'<div class="line"><time>'+date(v.split(' ')[0])+'</time>'+esc(v.slice(v.indexOf(' ')+1))+'</div>').join('')
@@ -149,11 +159,11 @@ document.addEventListener('click',e=>{
   if(s.managed==='true'){
     title='Monitor a website'
     fields='<label>Website URL<input required name="target" inputmode="url" autocomplete="url" maxlength="256" placeholder="example.com"></label>'+
-      '<p>Paste your homepage to check it every five minutes over HTTPS. The name and results appear on your public status page. Redirects count as reachable without following them.</p>'+
+      '<p>Paste your homepage to check DNS, TLS and HTTP every five minutes. We automatically monitor up to four same-site paths published via PulseOps-Monitor or a same-site status Link header. The name and results appear on your public status page. Redirects count as reachable without following them.</p>'+
       '<button type="button" data-do="example">Try PulseOps on GitHub</button>'+
       '<details><summary>Advanced settings and custom paths</summary>'+
       fields.replace(/<label>Approved endpoint.*?<[/]label>/,'').replace('required name="value"','name="value" placeholder="Automatic"').replace('min="10"','min="30"').replace('value="30"','value="300"').replace('value="500"','value="3000"')+
-      '<p>Homepages require at least 300 seconds. For a custom path, add this TXT value at _pulseops.&lt;hostname&gt; and allow at least 30 seconds between checks.</p><code>'+esc(s.proof)+'</code></details>'
+      '<p>To publish services, return this HTTPS response header on your homepage.</p><code>PulseOps-Monitor: /health, /checkout/status</code><p>Homepages require at least 300 seconds. For a custom path, add this TXT value at _pulseops.&lt;hostname&gt; and allow at least 30 seconds between checks.</p><code>'+esc(s.proof)+'</code></details>'
   }else if(!s.targets)fields='<p>No approved endpoints yet. Add a service to data/targets.properties and restart PulseOps. Example</p><code>OpenLab=http://127.0.0.1:8080/health</code>'
  }
  modal.innerHTML='<div class="row"><h2>'+title+'</h2>'+btn('Close','close')+'</div><form data-action="'+a+'" data-id="'+id+'">'+fields+((a==='add'&&!s.targets&&s.managed!=='true')?'':'<button class="primary">'+(a==='remove'?'Remove':a==='add'&&s.managed==='true'?'Start monitoring':'Save')+'</button>')+'</form>'
