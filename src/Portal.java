@@ -91,10 +91,21 @@ public class Portal extends Pulse {
     boolean hostedAuth(){return false;}
     String authOrigin(){return "";}
     String[] identity(String token)throws Exception{throw new IllegalArgumentException();}
+    String mailInvitation(HttpExchange x,String slug,String email,String owner)throws Exception{
+        throw new IllegalArgumentException();
+    }
+    synchronized String invitationWorkspace(String code){
+        for(String slug:tenants.keySet()){
+            String record=accounts.getProperty("invite."+slug+"."+code);
+            if(record!=null&&record.split(":").length==3&&Long.parseLong(record.split(":")[1])>now())return slug;
+        }
+        return "";
+    }
     void account(HttpExchange x)throws IOException{
         try(x){
             var headers=x.getResponseHeaders();
             headers.set("Cache-Control","no-store");
+            headers.set("Referrer-Policy","no-referrer");
             headers.set("Content-Security-Policy","default-src 'self'; connect-src 'self' "+authOrigin()+"; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
             String path=x.getRequestURI().getPath();
             if(x.getRequestMethod().equals("GET")&&Set.of("/account","/account.js","/account-auth.js").contains(path)){
@@ -164,7 +175,16 @@ public class Portal extends Pulse {
                 Long.parseLong(next.getProperty(k).split(":")[1])<now()).forEach(next::remove);
             check(next.stringPropertyNames().stream().filter(k->k.startsWith("invite."+slug+".")).count()<25);
             String code=UUID.randomUUID().toString();
-            next.setProperty("invite."+slug+"."+code,role+":"+(now()+86400000));
+            String recipient=form.getOrDefault("recipient","").strip().toLowerCase(Locale.ROOT);
+            if(!recipient.isEmpty()){
+                check(recipient.matches("[a-z0-9._+-]{1,64}@[a-z0-9.-]{1,120}[.][a-z]{2,24}"));
+                check(!next.containsKey("member."+slug+"."+recipient));
+                code=mailInvitation(x,slug,recipient,accounts.getProperty(owner));
+                check(code.matches("[A-Za-z0-9_-]{8,128}"));
+                next.stringPropertyNames().stream().filter(k->k.startsWith("invite."+slug+".")&&
+                    next.getProperty(k).endsWith(":"+recipient)).forEach(next::remove);
+            }
+            next.setProperty("invite."+slug+"."+code,role+":"+(now()+86400000)+(recipient.isEmpty()?"":":"+recipient));
             persist(next);
             cooldown.remove(peer);
             return code;
@@ -207,7 +227,7 @@ public class Portal extends Pulse {
                 check(action.equals("join"));
                 String invite="invite."+slug+"."+form.getOrDefault("code","");
                 String[] parts=next.getProperty(invite,"").split(":");
-                check(parts.length==2&&Long.parseLong(parts[1])>now());
+                check((parts.length==2||parts.length==3&&subject!=null&&email.equals(parts[2]))&&Long.parseLong(parts[1])>now());
                 role=parts[0];
                 next.remove(invite);
             }
@@ -281,10 +301,34 @@ public class Portal extends Pulse {
             return false;
         }finally{dns.close();}
     }
+    // Public homepages get a conservative rate. Custom health paths require DNS proof.
+    static boolean homepage(URI uri){return "/".equals(uri.getRawPath());}
+    InetAddress addressFor(String host)throws Exception{
+        return Arrays.stream(InetAddress.getAllByName(host)).filter(Portal::publicAddress).findFirst().orElseThrow();
+    }
     void authorizeMonitor(Map<String,String> fields){
         if(!managed())return;
-        String url=fields.getOrDefault("target","");
+        String raw=fields.getOrDefault("target","").strip();
+        if(!raw.contains("://"))raw="https://"+raw;
+        URI input=URI.create(raw);
+        check("https".equalsIgnoreCase(input.getScheme())&&input.getHost()!=null&&input.getRawUserInfo()==null
+            &&input.getPort()==-1&&input.getRawQuery()==null&&input.getRawFragment()==null);
+        String host=input.getHost().toLowerCase(Locale.ROOT);
+        String url="https://"+host+(input.getRawPath().isEmpty()?"/":input.getRawPath());
         URI uri=endpoint(url);
+        check(uri.normalize().equals(uri));
+        fields.put("target",url);
+        if(fields.getOrDefault("value","").isBlank())fields.put("value",host.substring(0,Math.min(48,host.length())));
+        fields.putIfAbsent("interval",homepage(uri)||url.equals(EXAMPLE)?"300":"60");
+        fields.putIfAbsent("threshold","3000");
+        if(homepage(uri)){
+            check(Integer.parseInt(fields.get("interval"))>=300);
+            check(checks.tryAcquire());
+            try{addressFor(host);}
+            catch(Exception e){throw new IllegalArgumentException();}
+            finally{checks.release();}
+            return;
+        }
         check(Integer.parseInt(fields.get("interval"))>=30);
         if(url.equals(EXAMPLE)){
             check(Integer.parseInt(fields.get("interval"))>=300);
@@ -299,6 +343,9 @@ public class Portal extends Pulse {
         if(!managed()||!"add".equals(p.get("action"))){super.act(p);return;}
         String target=p.get("target");
         check(!list("ids").stream().anyMatch(id->target.equals(get(id+"target"))));
+        if(homepage(endpoint(target))){
+            check(list("ids").stream().filter(id->homepage(endpoint(get(id+"target")))).count()<5);
+        }
         targets.put(target,target);
         try{super.act(p);}
         finally{targets.keySet().removeIf(url->list("ids").stream().noneMatch(id->url.equals(get(id+"target"))));}
@@ -317,8 +364,8 @@ public class Portal extends Pulse {
         if(!managed())return super.probe(url);
         URI uri=endpoint(url);
         String host=uri.getHost();
-        if(!url.equals(EXAMPLE)&&!verified(host))return 0;
-        var address=Arrays.stream(InetAddress.getAllByName(host)).filter(Portal::publicAddress).findFirst().orElseThrow();
+        if(!homepage(uri)&&!url.equals(EXAMPLE)&&!verified(host))return 0;
+        var address=addressFor(host);
         try(Socket socket=new Socket()){
             socket.connect(new InetSocketAddress(address,443),3000);
             socket.setSoTimeout(4000);
