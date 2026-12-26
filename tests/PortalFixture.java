@@ -10,6 +10,8 @@ public class PortalFixture extends Portal {
         if(!host.equals("owned.example"))throw new IllegalArgumentException();
         return InetAddress.getByName("8.8.8.8");
     }
+    String mailInvitation(com.sun.net.httpserver.HttpExchange x,String slug,String email,String owner){return "testinvite888";}
+    String[] identity(String token){return new String[]{token,"verified"};}
     int probe(String url){return 200;}
     public static void main(String[] args)throws Exception{
         for(String ip:List.of("127.0.0.1","10.0.0.1","169.254.169.254","100.64.0.1","::1","192.168.1.1")){
