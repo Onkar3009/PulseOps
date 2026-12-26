@@ -277,6 +277,7 @@ public class Portal extends Pulse {
         for(String id:list("ids")){
             String target=get(id+"target");
             targets.put(target,target);
+            if(!get(id+"source").isEmpty())set(id,serviceName(endpoint(target)));
         }
     }
     static URI endpoint(String raw){
@@ -398,6 +399,10 @@ public class Portal extends Pulse {
             list(source+"published").contains(get(id+"target"))&&
             now()<Long.parseLong(db.getProperty(source+"lease","0")));
     }
+    static String serviceName(URI service){
+        String full=service.getHost()+service.getPath();
+        return full.length()<=48?full:full.substring(0,20)+"..."+full.substring(full.length()-25);
+    }
     void reconcile(String id,URI home,List<String> paths){
         List<String> urls=paths.stream().map(path->home.resolve(path).toString()).toList();
         set(id+"published",String.join(",",urls));
@@ -407,8 +412,7 @@ public class Portal extends Pulse {
             if(url.length()>256||list(id+"skip").contains(url))continue;
             if(list("ids").stream().anyMatch(m->get(m+"target").equals(url))){count++;continue;}
             if(list("ids").size()>=32||list("ids").stream().filter(m->id.equals(get(m+"source"))).count()>=4)continue;
-            String host=home.getHost(),path=URI.create(url).getPath();
-            String name=host.substring(0,Math.min(22,host.length()))+path.substring(0,Math.min(26,path.length()));
+            String name=serviceName(URI.create(url));
             targets.put(url,url);
             create(name,url,Math.max(300,num(id+"interval")),num(id+"threshold"),id);
             set(list("ids").getFirst()+"source",id);
