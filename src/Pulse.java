@@ -231,6 +231,8 @@ public class Pulse {
             queue(active,"resolved");set(id+"status","Operational");log(get(id)+" recovered");
         }else if(active.isEmpty()) set(id+"status",bad?"Checking":"Operational");
     }
+    int measure(String id,String target,String generation)throws Exception{return probe(targets.get(target));}
+    boolean enabled(String id){return true;}
     void probe(String id,String target,String mode,String generation){
         try{
             int ms=0,code=0;
@@ -241,7 +243,7 @@ public class Pulse {
             }else{
                 long start=System.nanoTime();
                 try{
-                    code=probe(targets.get(target));
+                    code=measure(id,target,generation);
                 }catch(Exception ignored){}
                 ms=(int)((System.nanoTime()-start)/1000000);
             }
@@ -256,7 +258,7 @@ public class Pulse {
         synchronized(db){
             for(String id:list("ids")){
                 String target=get(id+"target"),mode=get(id+"mode"),version=get(id+"version");
-                if(maintenance(id)||get(id+"paused").equals("yes")||(!targets.containsKey(target)&&!target.startsWith("demo:")))continue;
+                if(!enabled(id)||maintenance(id)||get(id+"paused").equals("yes")||(!targets.containsKey(target)&&!target.startsWith("demo:")))continue;
                 var rows=list(id+"samples");
                 if(!rows.isEmpty() && now()-Long.parseLong(rows.getFirst().split(":")[0])<1000L*num(id+"interval"))continue;
                 if(busy.add(id))pool.submit(()->probe(id,target,mode,version));
@@ -284,7 +286,7 @@ public class Pulse {
             out.put(id,get(id));
             var rows=list(id+"samples");
             String status=get(id+"status");
-            if(maintenance(id))status="Maintenance";else if(get(id+"paused").equals("yes"))status="Paused";
+            if(!enabled(id))status="Paused";else if(maintenance(id))status="Maintenance";else if(get(id+"paused").equals("yes"))status="Paused";
             else if(!get(id+"target").startsWith("demo:")&&!targets.containsKey(get(id+"target")))status="Unconfigured";
             else if(!rows.isEmpty()&&now()-Long.parseLong(rows.getFirst().split(":")[0])>num(id+"interval")*2000L+8000)status="Stale";
             out.put(id+"status",status);
@@ -373,6 +375,8 @@ public class Pulse {
             String raw=x.getRequestURI().getPath();
             if(!raw.startsWith(prefix+"/")){send(x,404,"{}");return;}
             String path=raw.substring(prefix.length());
+            if(path.equals("/")&&prefix.isEmpty()&&portalEnabled())
+                h.set("PulseOps-Monitor","/health, /status");
             if(Set.of("/","/status","/app.js","/style.css","/icon.svg","/manifest.webmanifest").contains(path)){
                 String f=path.contains(".")?path.substring(1):"index.html";
                 h.set("Content-Type",Map.of("html","text/html","js","text/javascript","css","text/css","svg","image/svg+xml","webmanifest","application/manifest+json").get(f.split("\\.")[1])+"; charset=utf-8");
