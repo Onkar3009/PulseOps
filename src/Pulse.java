@@ -202,7 +202,10 @@ public class Pulse {
         double score=isolation(prior,ms);
         set(id+"score",Math.round(score*100));
         boolean unusual=anomalous(score,ms,history.getAverage());
-        boolean error=code<200||code>=300;
+        // A public homepage can legitimately redirect. Never follow it to a different target.
+        boolean redirect=managed()&&URI.create(get(id+"target")).getPath().equals("/")&&
+            (code==301||code==302||code==303||code==307||code==308);
+        boolean error=code<200||code>=300&&!redirect;
         boolean bad=error||ms>num(id+"threshold")||outlier||unusual;
         prepend(id+"samples",now()+":"+ms+":"+code+":"+(bad?1:0),120);
         set(id+"reason",error?(code==0?"Connection failed":"HTTP "+code):outlier?"Latency above 2.5× baseline":unusual?"Isolation tree anomaly":bad?"Latency over budget":"Within budget");
