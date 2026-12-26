@@ -74,6 +74,20 @@ with tempfile.TemporaryDirectory() as data:
             call(owner,api,400,action='add',target=bad)
         state=json.loads(call(owner,api))
         assert any(state[i]=='owned.example' and str(state[i+'interval'])=='300' for i in state['ids'].split(','))
+        time.sleep(4)
+        state=json.loads(call(owner,api))
+        ids=state['ids'].split(',')
+        assert len(ids)==3,ids
+        home=next(i for i in ids if state[i]=='owned.example')
+        child=next(i for i in ids if state.get(i+'source')==home)
+        assert state[child+'target']=='https://owned.example/checkout/status'
+        assert state[child+'status']=='Operational'
+        assert 'published' not in call(browser(),'/w/org_alpha/public')
+        assert 'checkout/status' not in call(other,'/w/org_beta/api')
+        call(owner,api,action='pause',id=home)
+        assert json.loads(call(owner,api))[child+'status']=='Paused'
+        call(owner,api,action='pause',id=home)
+        print('PASS homepage discovery, duplicate suppression, isolation, auto-check and pause')
         call(owner,api,action='logout')
         call(owner,api,401)
     finally:

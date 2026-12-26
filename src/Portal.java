@@ -340,6 +340,14 @@ public class Portal extends Pulse {
         finally{checks.release();}
     }
     void act(Map<String,String> p){
+        if(managed()&&"remove".equals(p.get("action"))){
+            String id=p.get("id");
+            String source=get(id+"source"),target=get(id+"target");
+            super.act(p);
+            if(!source.isEmpty())set(source+"skip",get(source+"skip")+","+target);
+            targets.remove(target);
+            return;
+        }
         if(!managed()||!"add".equals(p.get("action"))){super.act(p);return;}
         String target=p.get("target");
         check(!list("ids").stream().anyMatch(id->target.equals(get(id+"target"))));
@@ -360,12 +368,89 @@ public class Portal extends Pulse {
             &&!(a==192&&(b==0||b==88&&c==99))&&!(a==198&&(b==18||b==19||b==51&&c==100))
             &&!(a==203&&b==0&&c==113)&&!address.getHostAddress().equals("168.63.129.16");
     }
-    int probe(String url)throws Exception{
-        if(!managed())return super.probe(url);
-        URI uri=endpoint(url);
+    // Only a successful homepage can publish same-origin, read-only checks.
+    // No guessed routes, redirects, credentials, queries or third-party hosts.
+    record Observation(int status,long expires,List<String> paths){}
+    static List<String> published(String headers){
+        Set<String> paths=new LinkedHashSet<>();
+        for(String line:headers.split("\r\n")){
+            // Also accept an explicitly linked, same-site status resource.
+            if(line.regionMatches(true,0,"Link:",0,5)){
+                var status=java.util.regex.Pattern.compile(
+                    "(?i)<(/[a-z0-9_/-]{1,95})>\\s*;\\s*rel\\s*=\\s*(?:\"status\"|status)")
+                    .matcher(line.substring(5).strip());
+                if(!status.matches())continue;
+                line="PulseOps-Monitor:"+status.group(1);
+            }
+            if(!line.regionMatches(true,0,"PulseOps-Monitor:",0,17))continue;
+            for(String part:line.substring(17).split(",")){
+                String path=part.strip();
+                if(path.length()<=96&&path.matches("/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*"))
+                    paths.add(path);
+                if(paths.size()==4)return List.copyOf(paths);
+            }
+        }
+        return List.copyOf(paths);
+    }
+    boolean enabled(String id){
+        String source=get(id+"source");
+        return source.isEmpty()||(!get(source+"paused").equals("yes")&&!maintenance(source)&&
+            list(source+"published").contains(get(id+"target"))&&
+            now()<Long.parseLong(db.getProperty(source+"lease","0")));
+    }
+    void reconcile(String id,URI home,List<String> paths){
+        List<String> urls=paths.stream().map(path->home.resolve(path).toString()).toList();
+        set(id+"published",String.join(",",urls));
+        set(id+"lease",now()+num(id+"interval")*2000L+30000);
+        int count=0;
+        for(String url:urls){
+            if(url.length()>256||list(id+"skip").contains(url))continue;
+            if(list("ids").stream().anyMatch(m->get(m+"target").equals(url))){count++;continue;}
+            if(list("ids").size()>=32||list("ids").stream().filter(m->id.equals(get(m+"source"))).count()>=4)continue;
+            String host=home.getHost(),path=URI.create(url).getPath();
+            String name=host.substring(0,Math.min(22,host.length()))+path.substring(0,Math.min(26,path.length()));
+            targets.put(url,url);
+            create(name,url,Math.max(300,num(id+"interval")),num(id+"threshold"),id);
+            set(list("ids").getFirst()+"source",id);
+            count++;
+        }
+        set(id+"discovery",count==0?(urls.isEmpty()?"No published services":"No new checks available"):
+            count+" published service"+(count==1?"":"s")+" monitored");
+    }
+    int measure(String id,String target,String generation)throws Exception{
+        if(!managed())return super.measure(id,target,generation);
+        URI uri=endpoint(target);
+        boolean discovered;
+        synchronized(db){
+            if(!list("ids").contains(id)||!enabled(id))return 0;
+            discovered=!get(id+"source").isEmpty();
+        }
+        if(!homepage(uri)&&!discovered&&!target.equals(EXAMPLE)&&!verified(uri.getHost()))return 0;
+        String stage="DNS";
+        try{
+            var address=addressFor(uri.getHost());
+            stage="Connection or TLS";
+            Observation result=readSite(uri,address);
+            synchronized(db){
+                if(!generation.equals(get(id+"version"))||!list("ids").contains(id))return 0;
+                set(id+"transport","DNS and TLS passed");
+                set(id+"expires",result.expires());
+                if(homepage(uri)){
+                    if(result.status()/100==2)reconcile(id,uri,result.paths());
+                    else set(id+"discovery","Discovery requires a successful homepage response");
+                }
+            }
+            return result.status();
+        }catch(Exception failure){
+            synchronized(db){
+                if(list("ids").contains(id)&&generation.equals(get(id+"version")))
+                    set(id+"transport",stage+" check failed");
+            }
+            throw failure;
+        }
+    }
+    Observation readSite(URI uri,InetAddress address)throws Exception{
         String host=uri.getHost();
-        if(!homepage(uri)&&!url.equals(EXAMPLE)&&!verified(host))return 0;
-        var address=addressFor(host);
         try(Socket socket=new Socket()){
             socket.connect(new InetSocketAddress(address,443),3000);
             socket.setSoTimeout(4000);
@@ -376,9 +461,22 @@ public class Portal extends Pulse {
                 tls.setSSLParameters(params);
                 tls.startHandshake();
                 tls.getOutputStream().write(("GET "+uri.getRawPath()+" HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\n\r\n").getBytes(UTF_8));
-                String line=new String(tls.getInputStream().readNBytes(12),UTF_8);
-                if(!line.matches("HTTP/1[.][01] [1-5][0-9]{2}"))return 0;
-                return Integer.parseInt(line.substring(9));
+                long expiry=((java.security.cert.X509Certificate)tls.getSession().getPeerCertificates()[0]).getNotAfter().getTime();
+                var input=new BufferedInputStream(tls.getInputStream());
+                StringBuilder headers=new StringBuilder();
+                long deadline=System.nanoTime()+4_000_000_000L;
+                while(headers.length()<32768&&System.nanoTime()<deadline){
+                    int c=input.read();
+                    if(c<0)break;
+                    headers.append((char)c);
+                    int n=headers.length();
+                    if(c=='\n'&&n>=4&&headers.substring(n-4).equals("\r\n\r\n"))break;
+                }
+                String block=headers.toString();
+                if(block.length()<12||!block.substring(0,12).matches("HTTP/1[.][01] [1-5][0-9]{2}"))
+                    throw new IOException("Invalid response");
+                int status=Integer.parseInt(block.substring(9,12));
+                return new Observation(status,expiry,block.endsWith("\r\n\r\n")?published(block):List.of());
             }
         }
     }
