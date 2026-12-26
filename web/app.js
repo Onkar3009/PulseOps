@@ -75,7 +75,7 @@ function render(){
  const nav=['Overview','Monitors','Incidents','Activity','Publishing','Operations']
  const content=selected?detail(selected):page==='Overview'?(typeof mountOverview==='function'?'<div id="overview"></div>':overview):page==='Monitors'?table():page==='Incidents'?incidents():page==='Operations'?operations():page==='Activity'?'<section class="card"><h2>Workspace activity</h2>'+logs('events')+'</section>':'<section class="card"><h2>Public status page</h2><p>Service names, check history and your notice are visible to everyone.</p>'+notice+'<br>'+(edit()?btn('Edit notice','announce'):'')+'</section>'
  const scroll=document.querySelector('aside')?.scrollLeft||0,offset=document.querySelector('.table')?.scrollLeft||0
- root.innerHTML='<aside>'+logo+'<small>'+esc(s.workspace||'Main')+' · '+esc(s.role||'admin')+'</small>'+nav.map((n,i)=>btn('<i>'+['◫','⌁','△','≡','◎','⇄'][i]+'</i>'+n+(i===2&&active.length?' · '+active.length:''),'nav',n,page===n?'selected':'')).join('')+'<a target="_blank" rel="noopener" href="status">Public status ↗</a>'+(s.managed==='true'&&admin()?'<a href="/account?action=invite&amp;workspace='+esc(s.workspace.slice(4))+'">Invite teammate</a>':'')+btn('Sign out','logout')+'</aside><main><header><div><small>Operations / '+(selected?'Monitors':page)+'</small><h1>'+(selected?esc(s[selected])+sim(selected):page==='Overview'?'Service overview':page)+'</h1></div><div class="actions">'+live+(selected?btn('All monitors','nav','Monitors'):!admin()?'':btn('+ Add monitor','add','','primary'))+'</div></header>'+content+'</main>'
+ root.innerHTML='<aside>'+logo+'<small>'+esc(s.workspace||'Main')+' · '+esc(s.role||'admin')+'</small>'+nav.map((n,i)=>btn('<i>'+['◫','⌁','△','≡','◎','⇄'][i]+'</i>'+n+(i===2&&active.length?' · '+active.length:''),'nav',n,page===n?'selected':'')).join('')+'<a target="_blank" rel="noopener" href="status">Public status ↗</a>'+(s.managed==='true'&&admin()?'<a href="/account?action=invite&amp;workspace='+esc(s.workspace.slice(4))+'">Invite teammate</a>':'')+btn('Sign out','logout')+'</aside><main><header><div><small>Operations / '+(selected?'Monitors':page)+'</small><h1>'+(selected?esc(s[selected])+sim(selected):page==='Overview'?'Service overview':page)+'</h1></div><div class="actions">'+live+(selected?btn('All monitors','nav','Monitors'):!admin()?'':btn(s.managed==='true'?'+ Monitor website':'+ Add monitor','add','','primary'))+'</div></header>'+content+'</main>'
  if(typeof mountOverview==='function'&&!selected&&page==='Overview')mountOverview(s,ids,stats)
  document.querySelector('aside').scrollLeft=scroll
  if(document.querySelector('.table'))document.querySelector('.table').scrollLeft=offset
@@ -147,14 +147,16 @@ document.addEventListener('click',e=>{
  if(a==='add'){
   fields='<label>Service name<input required name="value" maxlength="48"></label><label>Approved endpoint<select name="target">'+list('targets').map(t=>'<option>'+esc(t)+'</option>').join('')+'</select></label><label>Check interval (seconds)<input name="interval" type="number" required min="10" max="3600" value="30"></label><label>Latency budget (ms)<input name="threshold" type="number" required min="50" max="6000" value="500"></label><label>Depends on<select name="parent"><option value="">None</option>'+ids.map(i=>'<option value="'+i+'">'+esc(s[i])+'</option>').join('')+'</select></label>'
   if(s.managed==='true'){
-    fields=fields.replace(/<label>Approved endpoint.*?<[/]label>/,
-      '<label>HTTPS health endpoint<input required name="target" type="url" placeholder="https://api.example.com/health"></label>'+
-      '<button type="button" data-do="example">Try PulseOps on GitHub</button><p>The example checks this project every five minutes. For your own service, use domain verification below.</p>'+
-      '<p>Keep a DNS TXT record at _pulseops.&lt;endpoint hostname&gt; with the value below. Use a public IPv4 host and a simple path without a query string. Names and results are public.</p><code>'+esc(s.proof)+'</code>')
-      .replace('min="10"','min="30"')
+    title='Monitor a website'
+    fields='<label>Website URL<input required name="target" inputmode="url" autocomplete="url" maxlength="256" placeholder="example.com"></label>'+
+      '<p>Paste your homepage to check it every five minutes over HTTPS. The name and results appear on your public status page. Redirects count as reachable without following them.</p>'+
+      '<button type="button" data-do="example">Try PulseOps on GitHub</button>'+
+      '<details><summary>Advanced settings and custom paths</summary>'+
+      fields.replace(/<label>Approved endpoint.*?<[/]label>/,'').replace('required name="value"','name="value" placeholder="Automatic"').replace('min="10"','min="30"').replace('value="30"','value="300"').replace('value="500"','value="3000"')+
+      '<p>Homepages require at least 300 seconds. For a custom path, add this TXT value at _pulseops.&lt;hostname&gt; and allow at least 30 seconds between checks.</p><code>'+esc(s.proof)+'</code></details>'
   }else if(!s.targets)fields='<p>No approved endpoints yet. Add a service to data/targets.properties and restart PulseOps. Example</p><code>OpenLab=http://127.0.0.1:8080/health</code>'
  }
- modal.innerHTML='<div class="row"><h2>'+title+'</h2>'+btn('Close','close')+'</div><form data-action="'+a+'" data-id="'+id+'">'+fields+((a==='add'&&!s.targets&&s.managed!=='true')?'':'<button class="primary">'+(a==='remove'?'Remove':'Save')+'</button>')+'</form>'
+ modal.innerHTML='<div class="row"><h2>'+title+'</h2>'+btn('Close','close')+'</div><form data-action="'+a+'" data-id="'+id+'">'+fields+((a==='add'&&!s.targets&&s.managed!=='true')?'':'<button class="primary">'+(a==='remove'?'Remove':a==='add'&&s.managed==='true'?'Start monitoring':'Save')+'</button>')+'</form>'
  modal.showModal()
 })
 refresh();setInterval(()=>{if(!stream||stream.readyState!==1)refresh()},2500);setInterval(()=>{if(stream?.readyState===1)refresh()},15000)
