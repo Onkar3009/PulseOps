@@ -56,6 +56,12 @@ with tempfile.TemporaryDirectory() as data:
         assert 'Store' not in call(other,'/w/org_beta/api')
         public=call(browser(),'/w/org_alpha/public')
         assert 'Store' in public and 'proof' not in public and login['email'] not in public
+        call(owner,api,action='add',target='Owned.Example')
+        call(owner,api,400,action='add',target='https://owned.example/')
+        for bad in ['localhost','127.0.0.1','https://user@owned.example','http://owned.example','owned.example/?secret=1']:
+            call(owner,api,400,action='add',target=bad)
+        state=json.loads(call(owner,api))
+        assert any(state[i]=='owned.example' and str(state[i+'interval'])=='300' for i in state['ids'].split(','))
         call(owner,api,action='logout')
         call(owner,api,401)
     finally:
