@@ -4,6 +4,10 @@ import java.net.*;
 import java.nio.file.*;
 import java.security.*;
 import java.util.*;
+import javax.swing.text.MutableAttributeSet;
+import javax.swing.text.html.HTML;
+import javax.swing.text.html.HTMLEditorKit;
+import javax.swing.text.html.parser.ParserDelegator;
 import java.util.concurrent.*;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
@@ -371,7 +375,112 @@ public class Portal extends Pulse {
     }
     // Only a successful homepage can publish same-origin, read-only checks.
     // No guessed routes, redirects, credentials, queries or third-party hosts.
-    record Observation(int status,long expires,List<String> paths){}
+    record Observation(int status,long expires,List<String> paths,Map<String,String> resources,String digest){
+        Observation(int status,long expires,List<String> paths){this(status,expires,paths,Map.of(),"");}
+    }
+    // Read only the landing page. Never execute scripts, submit forms or follow child links.
+    static final class Homepage extends HTMLEditorKit.ParserCallback {
+        final URI home;
+        final Set<String> pages=new LinkedHashSet<>(),styles=new LinkedHashSet<>(),images=new LinkedHashSet<>();
+        final StringBuilder text=new StringBuilder();
+        boolean customBase;
+        int hidden;
+        Homepage(URI home){this.home=home;}
+        public void handleText(char[] data,int pos){
+            if(hidden==0)text.append(data).append(' ');
+        }
+        public void handleEndTag(HTML.Tag tag,int pos){
+            if(tag==HTML.Tag.SCRIPT||tag==HTML.Tag.STYLE)hidden=Math.max(0,hidden-1);
+        }
+        public void handleStartTag(HTML.Tag tag,MutableAttributeSet attrs,int pos){
+            if(tag==HTML.Tag.SCRIPT||tag==HTML.Tag.STYLE)hidden++;
+            if(tag==HTML.Tag.A&&hidden==0)link(attrs,HTML.Attribute.HREF,pages);
+        }
+        public void handleSimpleTag(HTML.Tag tag,MutableAttributeSet attrs,int pos){
+            if(tag==HTML.Tag.BASE)customBase=true;
+            if(tag==HTML.Tag.IMG)link(attrs,HTML.Attribute.SRC,images);
+            if(tag==HTML.Tag.LINK&&"stylesheet".equalsIgnoreCase(Objects.toString(attrs.getAttribute(HTML.Attribute.REL),"")))
+                link(attrs,HTML.Attribute.HREF,styles);
+        }
+        void link(MutableAttributeSet attrs,HTML.Attribute key,Set<String> group){
+            if(group.size()>=8)return;
+            String raw=Objects.toString(attrs.getAttribute(key),"").strip();
+            if(raw.isEmpty()||raw.length()>256||raw.startsWith("//")||raw.contains(".."))return;
+            try{
+                URI u=home.resolve(raw);
+                if(!"https".equalsIgnoreCase(u.getScheme())||!home.getHost().equalsIgnoreCase(u.getHost())
+                    ||u.getPort()!=-1||u.getRawUserInfo()!=null||u.getRawQuery()!=null)return;
+                String path=u.getRawPath();
+                if(path==null||path.length()>140||path.contains("//")||!path.matches("/[A-Za-z0-9_/-][A-Za-z0-9._/-]*"))return;
+                // Only ordinary visitor pages and static assets linked directly in the document.
+                String lower=path.toLowerCase(Locale.ROOT);
+                if(group==pages){
+                    if(!lower.matches("/(?:[a-z]{2}/)?(?:about|about-us|contact|contact-us|menu|pricing|help|faq|support|products|services|features|blog|docs|news|events|careers|shop|store|locations|privacy|terms|status|community|downloads|donate|index)(?:[.]html?)?/?"))return;
+                }else if(group==styles?!lower.endsWith(".css"):!lower.matches(".+[.](?:png|jpe?g|svg|webp|gif|avif)"))return;
+                group.add(path);
+            }catch(IllegalArgumentException ignored){}
+        }
+        Observation finish(int status,long expires,List<String> paths)throws Exception{
+            Map<String,String> selected=new LinkedHashMap<>();
+            if(!customBase){
+                pages.stream().limit(3).forEach(p->selected.put(p,"Public page"));
+                styles.stream().limit(1).forEach(p->selected.put(p,"Stylesheet"));
+                images.stream().limit(2).forEach(p->selected.put(p,"Image"));
+            }
+            String visible=text.toString().strip().replaceAll("\\s+"," ");
+            String digest=visible.isEmpty()?"":HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(visible.getBytes(UTF_8)));
+            return new Observation(status,expires,paths,selected,digest);
+        }
+    }
+    static String header(String block,String key){
+        for(String line:block.split("\r\n"))
+            if(line.regionMatches(true,0,key+":",0,key.length()+1))return line.substring(key.length()+1).strip().toLowerCase(Locale.ROOT);
+        return "";
+    }
+    static byte[] body(InputStream input,String block,long deadline)throws IOException{
+        int limit=196608;
+        boolean chunked=header(block,"Transfer-Encoding").equals("chunked");
+        String length=header(block,"Content-Length");
+        int remaining=chunked||length.isEmpty()?limit:(int)Math.min(limit,Long.parseLong(length));
+        var output=new ByteArrayOutputStream();
+        byte[] buffer=new byte[8192];
+        for(int index=0;index<512&&output.size()<limit&&System.nanoTime()<deadline;index++){
+            if(chunked){
+                StringBuilder line=new StringBuilder();
+                int c;
+                while((c=input.read())!='\n'){
+                    if(c<0||line.length()>80||System.nanoTime()>deadline)throw new IOException();
+                    line.append((char)c);
+                }
+                remaining=Integer.parseInt(line.toString().split(";",2)[0].strip(),16);
+                if(remaining<=0)break;
+            }
+            while(remaining>0&&output.size()<limit&&System.nanoTime()<deadline){
+                int n=input.read(buffer,0,Math.min(remaining,Math.min(limit-output.size(),buffer.length)));
+                if(n<0)return output.toByteArray();
+                output.write(buffer,0,n);
+                remaining-=n;
+            }
+            if(!chunked||remaining>0)break;
+            if(input.read()!='\r'||input.read()!='\n')throw new IOException();
+        }
+        return output.toByteArray();
+    }
+    static Observation inspect(URI home,int status,long expiry,String block,InputStream input,long deadline){
+        var paths=published(block);
+        var basic=new Observation(status,expiry,paths);
+        if(!homepage(home)||status/100!=2||!header(block,"Content-Type").startsWith("text/html"))return basic;
+        try{
+            byte[] bytes=body(input,block,deadline);
+            String encoding=header(block,"Content-Encoding");
+            if(encoding.equals("gzip")){
+                try(var zip=new java.util.zip.GZIPInputStream(new ByteArrayInputStream(bytes))){bytes=zip.readNBytes(196608);}
+            }else if(!encoding.isEmpty()&&!encoding.equals("identity"))return basic;
+            Homepage page=new Homepage(home);
+            new ParserDelegator().parse(new InputStreamReader(new ByteArrayInputStream(bytes),UTF_8),page,true);
+            return page.finish(status,expiry,paths);
+        }catch(Exception|StackOverflowError ignored){return basic;}
+    }
     static List<String> published(String headers){
         Set<String> paths=new LinkedHashSet<>();
         for(String line:headers.split("\r\n")){
@@ -403,7 +512,18 @@ public class Portal extends Pulse {
         String full=service.getHost()+service.getPath();
         return full.length()<=48?full:full.substring(0,20)+"..."+full.substring(full.length()-25);
     }
-    void reconcile(String id,URI home,List<String> paths){
+    void reconcile(String id,URI home,Observation result){
+        var paths=new LinkedHashSet<>(result.paths());
+        paths.addAll(result.resources().keySet());
+        if(!result.digest().isEmpty()){
+            String previous=get(id+"digest");
+            if(!previous.isEmpty()&&!previous.equals(result.digest())){
+                set(id+"changed",now());
+                log(get(id)+" homepage text changed");
+            }
+            set(id+"digest",result.digest());
+            set(id+"analyzed",now());
+        }
         List<String> urls=paths.stream().map(path->home.resolve(path).toString()).toList();
         set(id+"published",String.join(",",urls));
         set(id+"lease",now()+num(id+"interval")*2000L+30000);
@@ -411,15 +531,21 @@ public class Portal extends Pulse {
         for(String url:urls){
             if(url.length()>256||list(id+"skip").contains(url))continue;
             if(list("ids").stream().anyMatch(m->get(m+"target").equals(url))){count++;continue;}
-            if(list("ids").size()>=32||list("ids").stream().filter(m->id.equals(get(m+"source"))).count()>=4)continue;
-            String name=serviceName(URI.create(url));
+            if(list("ids").size()>=32)continue;
+            URI service=URI.create(url);
+            String kind=result.resources().getOrDefault(service.getPath(),"Published service");
+            String name=serviceName(service);
+            // Cap retained children, including withdrawn assets with saved incident history.
+            if(list("ids").stream().filter(m->id.equals(get(m+"source"))).count()>=10)continue;
             targets.put(url,url);
             create(name,url,Math.max(300,num(id+"interval")),num(id+"threshold"),id);
-            set(list("ids").getFirst()+"source",id);
+            String child=list("ids").getFirst();
+            set(child+"source",id);
+            set(child+"kind",kind);
             count++;
         }
-        set(id+"discovery",count==0?(urls.isEmpty()?"No published services":"No new checks available"):
-            count+" published service"+(count==1?"":"s")+" monitored");
+        set(id+"discovery",count==0?(urls.isEmpty()?"Homepage only":"No new checks available"):
+            count+" linked check"+(count==1?"":"s")+" monitored");
     }
     int measure(String id,String target,String generation)throws Exception{
         if(!managed())return super.measure(id,target,generation);
@@ -432,15 +558,18 @@ public class Portal extends Pulse {
         if(!homepage(uri)&&!discovered&&!target.equals(EXAMPLE)&&!verified(uri.getHost()))return 0;
         String stage="DNS";
         try{
+            long dnsStart=System.nanoTime();
             var address=addressFor(uri.getHost());
+            long dnsMs=(System.nanoTime()-dnsStart)/1000000;
             stage="Connection or TLS";
             Observation result=readSite(uri,address);
             synchronized(db){
                 if(!generation.equals(get(id+"version"))||!list("ids").contains(id))return 0;
+                set(id+"dnsMs",dnsMs);
                 set(id+"transport","DNS and TLS passed");
                 set(id+"expires",result.expires());
                 if(homepage(uri)){
-                    if(result.status()/100==2)reconcile(id,uri,result.paths());
+                    if(result.status()/100==2)reconcile(id,uri,result);
                     else set(id+"discovery","Discovery requires a successful homepage response");
                 }
             }
@@ -464,7 +593,7 @@ public class Portal extends Pulse {
                 params.setEndpointIdentificationAlgorithm("HTTPS");
                 tls.setSSLParameters(params);
                 tls.startHandshake();
-                tls.getOutputStream().write(("GET "+uri.getRawPath()+" HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\n\r\n").getBytes(UTF_8));
+                tls.getOutputStream().write(("GET "+uri.getRawPath()+" HTTP/1.1\r\nUser-Agent: PulseOps/3.0 (public uptime check)\r\nAccept-Encoding: identity\r\nHost: "+host+"\r\nConnection: close\r\n\r\n").getBytes(UTF_8));
                 long expiry=((java.security.cert.X509Certificate)tls.getSession().getPeerCertificates()[0]).getNotAfter().getTime();
                 var input=new BufferedInputStream(tls.getInputStream());
                 StringBuilder headers=new StringBuilder();
@@ -480,7 +609,7 @@ public class Portal extends Pulse {
                 if(block.length()<12||!block.substring(0,12).matches("HTTP/1[.][01] [1-5][0-9]{2}"))
                     throw new IOException("Invalid response");
                 int status=Integer.parseInt(block.substring(9,12));
-                return new Observation(status,expiry,block.endsWith("\r\n\r\n")?published(block):List.of());
+                return block.endsWith("\r\n\r\n")?inspect(uri,status,expiry,block,input,deadline):new Observation(status,expiry,List.of());
             }
         }
     }
