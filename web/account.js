@@ -31,6 +31,7 @@ async function submitAccount(data) {
     const result = await response.text()
     if (!response.ok) statusLine.textContent = result
     else if (data.get('action') === 'revoke') statusLine.textContent = result
+    else if (data.get('action') === 'invite' && data.get('recipient')) statusLine.textContent='Invitation submitted for '+data.get('recipient')+'. The link is valid for 24 hours.'
     else if (data.get('action') === 'invite') statusLine.textContent = 'One-use invitation for ' + data.get('workspace') + ' (valid 24 hours) ' + result
     else if (/^\/w\/org_[a-z0-9_]+\/$/.test(result)) location.assign(result)
   } catch {
