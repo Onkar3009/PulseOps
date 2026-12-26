@@ -1,3 +1,19 @@
+# PulseOps 3.0 | 27 December 2026
+
+[Open PulseOps](https://pulseops-gpxv.onrender.com/account). Choose Monitor website and paste the final public HTTPS homepage. A bare domain also works. Use the canonical address because redirect destinations are not followed.
+
+## Visitor monitoring
+
+No custom headers are needed. Each homepage check validates DNS, TLS, certificate expiration and HTTP. The app compares a digest of normalized homepage text, records changes in Activity and displays the last change time. It reads up to 192 KiB of server-rendered HTML. It doesn't store page bodies or run JavaScript. Timings cover server requests, not full browser rendering.
+
+Each homepage can include three common public navigation pages, one stylesheet, two images and four explicitly published health paths. Visitor pages include common destinations such as about, menu, pricing, contact and support. Only direct same-host HTTPS references with simple paths are eligible. Forms, query strings, embedded credentials, external hosts and private IPs are excluded. Each asset check tests HTTP availability, not visual correctness. No recursive crawling. An HTML base tag disables automatic HTML links to prevent wrong-origin requests.
+
+Names and results are public. Only workspace members see the discovery source, DNS timing and text change details. Withdrawn links pause automatically and retain history. Remove obsolete checks when the ten saved child slots are full. Normal five-minute scheduling pauses during free host sleep.
+
+Test with Java 21 using the commands below. The test fixture covers ordinary HTML with no service headers, chunked bodies, text changes, automatic monitoring, isolation, pause and restart. Never deploy the fixture.
+
+## Historical release notes
+
 # PulseOps 2.0 release checkpoint | 26 December 2026
 
 [Create a workspace](https://pulseops-gpxv.onrender.com/account) or [sign in](https://pulseops-gpxv.onrender.com/account?action=login). The operator demo at / and /status is separate. Render Free uses GitHub main with Neon Postgres in Singapore.
