@@ -13,6 +13,13 @@ fields.workspace.parentElement.after(panel)
 const otp = panel.querySelector('input')
 const proceed = form.querySelector('button.primary')
 const providers = panel.querySelector('.providers')
+window.addEventListener('pageshow',event=>{
+  if(event.persisted){
+    sessionStorage.removeItem(storageKey)
+    form.querySelectorAll('button').forEach(b=>b.disabled=false)
+    output.textContent='Sign-in interrupted. Please try again.'
+  }
+})
 const storageKey = 'pulseops.pending'
 let sentTo = ''
 
@@ -41,6 +48,8 @@ async function finish(data) {
   const result = await client.getSession({fetchOptions:{onSuccess:ctx=>{
     jwt = ctx.response.headers.get('set-auth-jwt')
   }}})
+  if (result.error) throw result.error
+  if (!jwt && result.data?.user?.emailVerified) jwt = (await client.token()).data?.token
   const identity = jwt || result.data?.session?.token
   if (!identity || !result.data.user?.emailVerified) throw new Error('A verified identity is required. Check browser cookie permissions and try again.')
   data.set('identity',identity)
@@ -49,11 +58,16 @@ async function finish(data) {
 }
 panel.addEventListener('click',event=>{
   const provider = event.target.dataset.provider
+  if (provider && !fields.workspace.value) {
+    output.textContent = 'Enter your workspace address first.'
+    fields.workspace.focus()
+    return
+  }
   if (!provider || !fields.workspace.reportValidity() || (choice.value === 'join' && !fields.code.reportValidity())) return
   const pending = {workspace:fields.workspace.value,action:choice.value,code:fields.code.value}
   sessionStorage.setItem(storageKey, JSON.stringify(pending))
   run(async()=>{
-    const {error} = await client.signIn.social({provider,callbackURL:location.origin+'/account?complete=1'})
+    const {error} = await client.signIn.social({provider,callbackURL:location.origin+'/account?complete=1',errorCallbackURL:location.origin+'/account?complete=1&error=cancelled'})
     if (error) throw error
   })
 })
@@ -81,10 +95,15 @@ form.onsubmit = event=>{
 if (new URLSearchParams(location.search).has('complete') && sessionStorage.getItem(storageKey)) {
   const pending = JSON.parse(sessionStorage.getItem(storageKey))
   sessionStorage.removeItem(storageKey)
-  history.replaceState(null,'','/account')
+  // Neon reads the single-use verifier from the callback URL during getSession.
   choice.value = pending.action
   choice.dispatchEvent(new Event('change'))
   fields.workspace.value = pending.workspace
   fields.code.value = pending.code
-  run(()=>finish(new URLSearchParams(pending)))
+  run(async()=>{
+    try {
+      if (params.has('error')) throw new Error('Sign-in cancelled or declined. Choose a provider to retry.')
+      await finish(new URLSearchParams(pending))
+    } finally { history.replaceState(null,'','/account') }
+  })
 }
