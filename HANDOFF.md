@@ -1,17 +1,16 @@
-# PulseOps 2.0 checkpoint · 24 December 2026
+# PulseOps 2.0 release checkpoint | 26 December 2026
 
-Deployed application revision 372ab5b on Render Free. [Workspace signup](https://pulseops-gpxv.onrender.com/account) and [login](https://pulseops-gpxv.onrender.com/account?action=login). Keep the original operator dashboard and /status demo available. Use GitHub main as the baseline after squash merges.
+[Create a workspace](https://pulseops-gpxv.onrender.com/account) or [sign in](https://pulseops-gpxv.onrender.com/account?action=login). The operator demo at / and /status is separate. Render Free runs application commit e1f8182 from GitHub main with Neon Postgres in Singapore.
 
-## Working baseline
+## Live checks
 
-- Hosted email verification and password recovery worked in browser tests. Separate workspaces have roles, single-use invitation codes, member revocation and public status pages.
-- Neon PostgreSQL in Singapore stores the workspace registry and snapshots. The sample repository monitor returned HTTP 200 and history survived redeployment. Keep credentials in provider settings.
-- Local portal tests cover domain ownership with fixtures. A real customer DNS challenge remains unverified.
+- Google and GitHub each created a team and signed back into it. Keep the callback query intact until Neon exchanges the verifier in ui/auth.js. Keep /identity and the trusted domain aligned with the Render origin.
+- Monitor website accepts a bare domain or public HTTPS homepage. The test entered github.com alone and received HTTP 200. A second workspace showed no monitors. Each team can add up to five homepages. Defaults are 300 seconds and a 3000 ms latency budget. Redirects count as reachable without following the destination. The app checks the homepage only.
+- Owner invitation delivered through Neon Auth. The recipient opened the link, verified email and joined as a viewer. PulseOps enforces membership, roles, revocation and a 24-hour invitation lifetime in its own registry. Private invitation codes remain available.
+- GitHub Actions passed on the release. Locally compile with Java 21 using `javac -encoding UTF-8 -d out src/Pulse.java src/Portal.java src/PortalStore.java tests/PortalFixture.java` and run `python tests/portal.py`. The fixture simulates identity, email delivery, DNS and HTTP. Never run that fixture as the public server.
 
-## Resume in this order
+## Remaining operational constraints
 
-1. Reproduce Google and GitHub signup and returning login separately. The laptop failed DNS resolution of the Neon Auth host during the social redirect. Email works via the same-origin /identity proxy. Check ui/auth.js, ui/AuthPortal.java, provider callbacks and trusted origins. Test cancellation and confirm the correct workspace opens.
-2. Finish automatic team invitation emails. Keep manual codes, enforce role and workspace boundaries, and test recipient verification, expiration, revocation and reuse.
-3. Validate DNS ownership with a controlled real domain. Render Free sleeps when idle, so checks pause. Evaluate a free scheduled worker with persistent, deduplicated checks. Test outage and recovery across idle periods.
-4. Simplify onboarding to sign in and paste one website URL. Derive the monitor name and defaults, check ownership automatically where possible, and start the first check without manual monitor setup. Explain any necessary ownership step. Preserve private-network protections and avoid duplicate monitors. Keep advanced settings optional. A homepage alone cannot reveal private databases or internal services.
-5. Run portal, smoke, operations and browser tests, verify CI, deploy and repeat the live flows with two separate teams. Keep all services on free plans.
+- Render Free sleeps after 15 minutes without inbound traffic. Checks pause while asleep. A continuously active Neon database at 0.25 CU would consume 180 CU-hours in 30 days, above the 100 CU-hour free allowance. Do not promise continuous coverage. A future independent scheduler needs durable batching, unique per-target check slots and coordination with the current single-writer snapshot store. Test idle outage and recovery before claiming coverage.
+- Custom paths require the workspace TXT proof at _pulseops.<hostname>. Test addition and removal against a controlled DNS zone when available. Public IPv4 checks and pinned TLS connections must remain enforced. Never put credentials in monitor URLs.
+- Keep all provider credentials outside Git. Render deploys manually. Confirm the revision and rerun both login flows after application releases.
