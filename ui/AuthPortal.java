@@ -28,7 +28,22 @@ public class AuthPortal extends Portal {
         "/cross-domain/transfer","/cross-domain/verify","/one-time-token/verify");
     void install(HttpServer server,Path root)throws Exception{
         super.install(server,root);
-        if(hostedAuth())server.createContext("/identity/",this::forwardAuth);
+        if(hostedAuth()){
+            server.createContext("/identity/",this::forwardAuth);
+            server.createContext("/auth/accept-invitation",x->{
+                try(x){
+                    String query=Objects.toString(x.getRequestURI().getRawQuery(),"");
+                    String id=Arrays.stream(query.split("&")).filter(v->v.matches("(invitationId|id)=[A-Za-z0-9_-]{8,128}"))
+                        .map(v->v.substring(v.indexOf('=')+1)).findFirst().orElse("");
+                    String slug=invitationWorkspace(id);
+                    x.getResponseHeaders().set("Cache-Control","no-store");
+                    x.getResponseHeaders().set("Referrer-Policy","no-referrer");
+                    x.getResponseHeaders().set("Location",slug.isEmpty()?"/account?action=join&expired=1":
+                        "/account?action=join&workspace="+slug+"#invite="+id);
+                    x.sendResponseHeaders(303,-1);
+                }
+            });
+        }
     }
     private void forwardAuth(HttpExchange exchange)throws IOException{
         try(exchange){
@@ -71,6 +86,37 @@ public class AuthPortal extends Portal {
             response.headers().firstValue("set-auth-jwt").ifPresent(jwt->headers.set("set-auth-jwt",jwt));
             send(exchange,response.statusCode(),response.body());
         }
+    }
+    private JsonElement neon(String cookie,String path,Map<String,Object> body)throws Exception{
+        var request=HttpRequest.newBuilder(URI.create(ORIGIN+"/neondb/auth"+path))
+            .timeout(Duration.ofSeconds(10)).header("Origin",SITE).header("Referer",SITE+"/account")
+            .header("Cookie",cookie).header("Accept","application/json");
+        if(body!=null)request.header("Content-Type","application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(new Gson().toJson(body)));
+        var response=client.send(request.build(),HttpResponse.BodyHandlers.ofString());
+        if(response.statusCode()/100!=2){
+            System.err.println("Invitation request "+path+" returned "+response.statusCode());
+            throw new IOException();
+        }
+        return JsonParser.parseString(response.body());
+    }
+    String mailInvitation(HttpExchange x,String slug,String email,String owner)throws Exception{
+        check(hostedAuth());
+        String cookie=Arrays.stream(Objects.toString(x.getRequestHeaders().getFirst("Cookie"),"").split("; *"))
+            .filter(c->c.matches("(?i)(?:__Secure-|__Host-)?(?:neon-auth|better-auth)[.\\w-]+=.*"))
+            .collect(java.util.stream.Collectors.joining("; "));
+        check(!cookie.isBlank());
+        var user=neon(cookie,"/get-session",null).getAsJsonObject().getAsJsonObject("user");
+        check(user.get("emailVerified").getAsBoolean()&&owner.equalsIgnoreCase(user.get("email").getAsString()));
+        String key="pulse-"+slug.replace("_","-")+"-"+user.get("id").getAsString();
+        String org=null;
+        for(var row:neon(cookie,"/organization/list",null).getAsJsonArray()){
+            if(key.equals(row.getAsJsonObject().get("slug").getAsString()))org=row.getAsJsonObject().get("id").getAsString();
+        }
+        if(org==null)org=neon(cookie,"/organization/create",Map.of("name","PulseOps "+slug,"slug",key))
+            .getAsJsonObject().get("id").getAsString();
+        return neon(cookie,"/organization/invite-member",Map.of("organizationId",org,"email",email,
+            "role","member","resend",true)).getAsJsonObject().get("id").getAsString();
     }
     private PublicKey key(String kid)throws Exception{
         if(now()>=refreshAt){
