@@ -77,13 +77,15 @@ with tempfile.TemporaryDirectory() as data:
         time.sleep(4)
         state=json.loads(call(owner,api))
         ids=state['ids'].split(',')
-        assert len(ids)==3,ids
+        assert len(ids)==5,ids
         home=next(i for i in ids if state[i]=='owned.example')
         child=next(i for i in ids if state.get(i+'source')==home)
-        assert state[child+'target']=='https://owned.example/checkout/status'
-        assert state[child+'status']=='Operational'
+        linked=[i for i in ids if state.get(i+'source')==home]
+        assert {state[i+'kind'] for i in linked}=={'Public page','Stylesheet','Image'}
+        assert all(state[i+'status']=='Operational' for i in linked)
+        assert 'digest' not in call(browser(),'/w/org_alpha/public')
         assert 'published' not in call(browser(),'/w/org_alpha/public')
-        assert 'checkout/status' not in call(other,'/w/org_beta/api')
+        assert 'logo.png' not in call(other,'/w/org_beta/api')
         call(owner,api,action='pause',id=home)
         assert json.loads(call(owner,api))[child+'status']=='Paused'
         call(owner,api,action='pause',id=home)

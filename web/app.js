@@ -34,7 +34,9 @@ function chart(group){
 function discovery(id){
  if(pub||!s.managed)return ''
  const lines=[]
- if(s[id+'source'])lines.push('Discovered on '+s[s[id+'source']])
+ if(s[id+'source'])lines.push((s[id+'kind']||'Published service')+' from '+s[s[id+'source']])
+ if(s[id+'analyzed'])lines.push(s[id+'changed']?'Text last changed '+date(s[id+'changed']):'Tracking homepage text')
+ if(s[id+'dnsMs']!==undefined)lines.push('DNS lookup '+s[id+'dnsMs']+' ms')
  if(s[id+'discovery'])lines.push(s[id+'discovery'])
  if(s[id+'transport'])lines.push(s[id+'transport'])
  const expiry=Number(s[id+'expires'])
@@ -45,7 +47,7 @@ function table(){
  return '<section class="card"><div class="row"><h2>Service health</h2><p>Last 36 checks · newest on right</p></div><div class="table"><table><thead><tr><th>Service</th><th>Status</th><th>History</th><th>Last latency</th><th>Pass rate</th></tr></thead><tbody>'+ids.map(id=>{
   const rows=samples(id)
   return '<tr><td>'+(pub?esc(s[id]):btn(esc(s[id]),'detail',id,'link'))+sim(id)+discovery(id)+'</td><td>'+tag(s[id+'status'])+'</td><td>'+bars(id)+'</td><td>'+(rows.length?rows[0][1]+' ms':'—')+'</td><td>'+ratio(rows)+'</td></tr>'
- }).join('')+'</tbody></table></div>'+(!ids.length?'<p class="empty">No monitors configured.</p>':'')+'</section>'
+ }).join('')+'</tbody></table></div>'+(!ids.length?'<p class="empty">'+(s.managed==='true'&&admin()?'Choose Monitor website and paste your homepage to start automatic checks.':'No monitors configured.')+'</p>':'')+'</section>'
 }
 const logs=k=>list(k).map(v=>'<div class="line"><time>'+date(v.split(' ')[0])+'</time>'+esc(v.slice(v.indexOf(' ')+1))+'</div>').join('')
 function operations(){
@@ -85,7 +87,7 @@ function render(){
  const nav=['Overview','Monitors','Incidents','Activity','Publishing','Operations']
  const content=selected?detail(selected):page==='Overview'?(typeof mountOverview==='function'?'<div id="overview"></div>':overview):page==='Monitors'?table():page==='Incidents'?incidents():page==='Operations'?operations():page==='Activity'?'<section class="card"><h2>Workspace activity</h2>'+logs('events')+'</section>':'<section class="card"><h2>Public status page</h2><p>Service names, check history and your notice are visible to everyone.</p>'+notice+'<br>'+(edit()?btn('Edit notice','announce'):'')+'</section>'
  const scroll=document.querySelector('aside')?.scrollLeft||0,offset=document.querySelector('.table')?.scrollLeft||0
- root.innerHTML='<aside>'+logo+'<small>'+esc(s.workspace||'Main')+' · '+esc(s.role||'admin')+'</small>'+nav.map((n,i)=>btn('<i>'+['◫','⌁','△','≡','◎','⇄'][i]+'</i>'+n+(i===2&&active.length?' · '+active.length:''),'nav',n,page===n?'selected':'')).join('')+'<a target="_blank" rel="noopener" href="status">Public status ↗</a>'+(s.managed==='true'&&admin()?'<a href="/account?action=invite&amp;workspace='+esc(s.workspace.slice(4))+'">Invite teammate</a>':'')+btn('Sign out','logout')+'</aside><main><header><div><small>Operations / '+(selected?'Monitors':page)+'</small><h1>'+(selected?esc(s[selected])+sim(selected):page==='Overview'?'Service overview':page)+'</h1></div><div class="actions">'+live+(selected?btn('All monitors','nav','Monitors'):!admin()?'':btn(s.managed==='true'?'+ Monitor website':'+ Add monitor','add','','primary'))+'</div></header>'+content+'</main>'
+ root.innerHTML='<aside>'+logo+'<small>'+esc(s.workspace||'Main')+' · '+esc(s.role||'admin')+'</small>'+nav.map((n,i)=>btn('<i>'+['◫','⌁','△','≡','◎','⇄'][i]+'</i>'+n+(i===2&&active.length?' · '+active.length:''),'nav',n,page===n?'selected':'')).join('')+'<a target="_blank" rel="noopener" href="status">Public status ↗</a>'+(s.managed==='true'&&admin()?'<a href="/account?action=invite&amp;workspace='+esc(s.workspace.slice(4))+'">Invite teammate</a>':'')+btn('Sign out','logout')+'</aside><main><header><div><small>'+(s.managed==='true'?'PulseOps 3.0':'Operations')+' / '+(selected?'Monitors':page)+'</small><h1>'+(selected?esc(s[selected])+sim(selected):page==='Overview'?(s.managed==='true'?'Website overview':'Service overview'):page)+'</h1></div><div class="actions">'+live+(selected?btn('All monitors','nav','Monitors'):!admin()?'':btn(s.managed==='true'?'+ Monitor website':'+ Add monitor','add','','primary'))+'</div></header>'+content+'</main>'
  if(typeof mountOverview==='function'&&!selected&&page==='Overview')mountOverview(s,ids,stats)
  document.querySelector('aside').scrollLeft=scroll
  if(document.querySelector('.table'))document.querySelector('.table').scrollLeft=offset
@@ -159,11 +161,11 @@ document.addEventListener('click',e=>{
   if(s.managed==='true'){
     title='Monitor a website'
     fields='<label>Website URL<input required name="target" inputmode="url" autocomplete="url" maxlength="256" placeholder="example.com"></label>'+
-      '<p>Paste your homepage to check DNS, TLS and HTTP every five minutes. We automatically monitor up to four same-site paths published via PulseOps-Monitor or a same-site status Link header. The name and results appear on your public status page. Redirects count as reachable without following them.</p>'+
+      '<p>Paste the final HTTPS homepage. PulseOps checks it every five minutes and looks for linked public pages, images and stylesheets. No website changes needed. Monitor names and results are public. Redirects are reported without following them.</p>'+
       '<button type="button" data-do="example">Try PulseOps on GitHub</button>'+
       '<details><summary>Advanced settings and custom paths</summary>'+
       fields.replace(/<label>Approved endpoint.*?<[/]label>/,'').replace('required name="value"','name="value" placeholder="Automatic"').replace('min="10"','min="30"').replace('value="30"','value="300"').replace('value="500"','value="3000"')+
-      '<p>To publish services, return this HTTPS response header on your homepage.</p><code>PulseOps-Monitor: /health, /checkout/status</code><p>Homepages require at least 300 seconds. For a custom path, add this TXT value at _pulseops.&lt;hostname&gt; and allow at least 30 seconds between checks.</p><code>'+esc(s.proof)+'</code></details>'
+      '<p>Optional: publish extra health checks with this homepage response header.</p><code>PulseOps-Monitor: /health, /checkout/status</code><p>Homepages require at least 300 seconds. For a custom path, add this TXT value at _pulseops.&lt;hostname&gt; and allow at least 30 seconds between checks.</p><code>'+esc(s.proof)+'</code></details>'
   }else if(!s.targets)fields='<p>No approved endpoints yet. Add a service to data/targets.properties and restart PulseOps. Example</p><code>OpenLab=http://127.0.0.1:8080/health</code>'
  }
  modal.innerHTML='<div class="row"><h2>'+title+'</h2>'+btn('Close','close')+'</div><form data-action="'+a+'" data-id="'+id+'">'+fields+((a==='add'&&!s.targets&&s.managed!=='true')?'':'<button class="primary">'+(a==='remove'?'Remove':a==='add'&&s.managed==='true'?'Start monitoring':'Save')+'</button>')+'</form>'
