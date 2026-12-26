@@ -11,6 +11,17 @@ const panel = document.createElement('div')
 panel.innerHTML = '<div class="providers"><button type="button" data-provider="google">Google</button><button type="button" data-provider="github">GitHub</button></div><label hidden>Email verification code<input autocomplete="one-time-code" inputmode="numeric"></label>'
 fields.workspace.parentElement.after(panel)
 const otp = panel.querySelector('input')
+const recipientLabel = document.createElement('label')
+recipientLabel.innerHTML='Teammate email (optional)<input type="email" name="recipient" autocomplete="off" placeholder="Leave blank for a private code">'
+fields.workspace.parentElement.after(recipientLabel)
+const recipient = fields.recipient
+const mailing = ()=>choice.value==='invite' && recipient.value.trim().length>0
+recipient.addEventListener('input',update)
+const linkCode = new URLSearchParams(location.hash.slice(1)).get('invite')
+if (choice.value==='join' && linkCode) {
+  fields.code.value=linkCode
+  history.replaceState(null,'',location.pathname+location.search)
+}
 const proceed = form.querySelector('button.primary')
 const providers = panel.querySelector('.providers')
 window.addEventListener('pageshow',event=>{
@@ -27,8 +38,23 @@ function update() {
   sentTo = ''
   otp.value = ''
   otp.parentElement.hidden = true
-  providers.hidden = !['login','create','join'].includes(choice.value)
-  proceed.textContent = ['create','join','recover'].includes(choice.value) ? 'Email me a verification code' : 'Continue'
+  recipientLabel.hidden = choice.value!=='invite'
+  recipientLabel.style.display = recipientLabel.hidden?'none':''
+  recipient.disabled = recipientLabel.hidden
+  if(choice.value==='invite'){
+    fields.email.disabled=!mailing()
+    fields.email.required=mailing()
+    fields.email.parentElement.hidden=!mailing()
+    fields.email.parentElement.style.display=mailing()?'':'none'
+    fields.email.parentElement.firstChild.textContent='Owner email for confirmation'
+    output.textContent=mailing()?'Confirm your owner identity with Google, GitHub or an email code to send this invitation.':'Leave the teammate email blank to generate a private code.'
+  } else {
+    fields.email.parentElement.firstChild.textContent='Email'
+    fields.email.required=true
+  }
+  if(params.has('expired')&&choice.value==='join')output.textContent='Invitation expired or already used. Request a new invitation.'
+  providers.hidden = !mailing() && !['login','create','join'].includes(choice.value)
+  proceed.textContent = mailing() ? 'Send owner verification code' : ['create','join','recover'].includes(choice.value) ? 'Email me a verification code' : 'Continue'
   fields.password.parentElement.firstChild.textContent = choice.value === 'recover' ? 'New password' : 'Password'
   if (choice.value === 'recover') output.textContent = 'Verify your email to set a new password for this workspace.'
 }
@@ -53,8 +79,12 @@ async function finish(data) {
   const identity = jwt || result.data?.session?.token
   if (!identity || !result.data.user?.emailVerified) throw new Error('A verified identity is required. Check browser cookie permissions and try again.')
   data.set('identity',identity)
-  await client.signOut()
-  await window.submitWorkspace(data)
+  if(data.get('action')==='invite'){
+    try {await window.submitWorkspace(data)} finally {await client.signOut()}
+  } else {
+    await client.signOut()
+    await window.submitWorkspace(data)
+  }
 }
 panel.addEventListener('click',event=>{
   const provider = event.target.dataset.provider
@@ -65,6 +95,11 @@ panel.addEventListener('click',event=>{
   }
   if (!provider || !fields.workspace.reportValidity() || (choice.value === 'join' && !fields.code.reportValidity())) return
   const pending = {workspace:fields.workspace.value,action:choice.value,code:fields.code.value}
+  if (mailing()) {
+    if(!recipient.reportValidity())return
+    pending.recipient=recipient.value.trim()
+    pending.role=fields.role.value
+  }
   sessionStorage.setItem(storageKey, JSON.stringify(pending))
   run(async()=>{
     const {error} = await client.signIn.social({provider,callbackURL:location.origin+'/account?complete=1',errorCallbackURL:location.origin+'/account?complete=1&error=cancelled'})
@@ -73,7 +108,7 @@ panel.addEventListener('click',event=>{
 })
 form.onsubmit = event=>{
   event.preventDefault()
-  if (!['create','join','recover'].includes(choice.value)) return originalSubmit(event)
+  if (!mailing() && !['create','join','recover'].includes(choice.value)) return originalSubmit(event)
   const data = new URLSearchParams(new FormData(form))
   const email = fields.email.value.trim().toLowerCase()
   run(async()=>{
@@ -96,6 +131,10 @@ if (new URLSearchParams(location.search).has('complete') && sessionStorage.getIt
   const pending = JSON.parse(sessionStorage.getItem(storageKey))
   sessionStorage.removeItem(storageKey)
   // Neon reads the single-use verifier from the callback URL during getSession.
+  if (pending.recipient) {
+    recipient.value=pending.recipient
+    fields.role.value=pending.role
+  }
   choice.value = pending.action
   choice.dispatchEvent(new Event('change'))
   fields.workspace.value = pending.workspace
